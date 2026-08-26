@@ -89,8 +89,6 @@ export async function ensureDatabase() {
     db.prepare('CREATE INDEX IF NOT EXISTS idx_tasks_due_status ON tasks(due_date, status)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_work_sites_status_visit ON work_sites(status, visit_start_at)'),
     db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_employee_date ON attendance_records(employee_id, work_date)'),
-    db.prepare('CREATE INDEX IF NOT EXISTS idx_leave_requests_approval ON leave_requests(approval_status, start_at)'),
-    db.prepare('CREATE INDEX IF NOT EXISTS idx_status_history_employee_started ON status_history(employee_id, started_at)'),
   ]);
 
   // Keep old local preview databases compatible while the generated migration handles fresh deployments.
@@ -104,6 +102,22 @@ export async function ensureDatabase() {
   await addMissingColumn('employees', 'scheduled_leave_minutes', 'INTEGER NOT NULL DEFAULT 0');
   await addMissingColumn('attendance_records', 'site_work_minutes', 'INTEGER NOT NULL DEFAULT 0');
   await addMissingColumn('attendance_records', 'outside_work_minutes', 'INTEGER NOT NULL DEFAULT 0');
+  await addMissingColumn('leave_requests', 'leave_type', "TEXT NOT NULL DEFAULT '연차'");
+  await addMissingColumn('leave_requests', 'start_at', "TEXT NOT NULL DEFAULT ''");
+  await addMissingColumn('leave_requests', 'end_at', "TEXT NOT NULL DEFAULT ''");
+  await addMissingColumn('leave_requests', 'minutes', 'INTEGER NOT NULL DEFAULT 0');
+  await addMissingColumn('leave_requests', 'manager_comment', "TEXT NOT NULL DEFAULT ''");
+  await addMissingColumn('leave_requests', 'reviewed_by', 'INTEGER');
+  await addMissingColumn('leave_requests', 'reviewed_at', 'TEXT');
+  await addMissingColumn('status_history', 'task_id', 'INTEGER');
+  await addMissingColumn('status_history', 'site_id', 'INTEGER');
+  await addMissingColumn('status_history', 'started_at', 'TEXT');
+  await addMissingColumn('status_history', 'ended_at', 'TEXT');
+  await addMissingColumn('status_history', 'expected_end_at', 'TEXT');
+  await db.batch([
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_leave_requests_approval ON leave_requests(approval_status, start_at)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_status_history_employee_started ON status_history(employee_id, started_at)'),
+  ]);
 
   const now = new Date().toISOString();
   await db.batch(companyRows.map(([id, name]) => db.prepare('INSERT OR IGNORE INTO companies (id, name) VALUES (?, ?)').bind(id, name)));

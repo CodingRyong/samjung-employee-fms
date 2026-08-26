@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { useEffect, useState } from 'react';
 
@@ -61,19 +60,19 @@ export function FmsShell({ children }: { children: React.ReactNode }) {
 
         <p className="shell-label">법인별 운영</p>
         <div className="company-switcher">
-          {companyMenu.map((company) => <Link className={selectedCompany === company.id ? 'company-link active' : 'company-link'} href={companyHref(company.id)} key={company.id} onClick={() => setMobileOpen(false)}><span>{company.short}</span><b>{company.label}</b><i>›</i></Link>)}
+          {companyMenu.map((company) => <a className={selectedCompany === company.id ? 'company-link active' : 'company-link'} href={companyHref(company.id)} key={company.id} onClick={() => setMobileOpen(false)}><span>{company.short}</span><b>{company.label}</b><i>›</i></a>)}
         </div>
 
         <p className="shell-label menu-label">메인 메뉴</p>
         <nav className="main-navigation" aria-label="메인 메뉴">
           {mainMenu.filter((item) => !item.adminOnly || viewer.accessRole === 'ADMIN').map((item) => {
             const active = pathname === item.href;
-            return <Link className={active ? 'shell-nav-item active' : 'shell-nav-item'} href={menuHref(item.href)} key={item.href} onClick={() => setMobileOpen(false)}><span>{item.icon}</span>{item.label}{item.label === '업무' && <em>6</em>}</Link>;
+            return <a className={active ? 'shell-nav-item active' : 'shell-nav-item'} href={menuHref(item.href)} key={item.href} onClick={() => setMobileOpen(false)}><span>{item.icon}</span>{item.label}{item.label === '업무' && <em>6</em>}</a>;
           })}
         </nav>
 
         <div className="role-guide"><span>{viewer.accessRole}</span><p>{viewer.accessRole === 'ADMIN' ? '전체 법인 운영 권한' : viewer.accessRole === 'MANAGER' ? '팀 조회·업무 배정 권한' : '본인 업무·근태 사용 권한'}</p></div>
-        <div className="shell-user"><span className="shell-avatar">{viewer.initials}</span><span><b>{viewer.name}</b><small>{viewer.email}</small></span>{authenticated ? <Link aria-label="로그아웃" href="/signout-with-chatgpt?return_to=%2F">↗</Link> : <Link aria-label="로그인" href="/signin-with-chatgpt?return_to=%2F">→</Link>}</div>
+        <div className="shell-user"><span className="shell-avatar">{viewer.initials}</span><span><b>{viewer.name}</b><small>{viewer.email}</small></span>{authenticated ? <a aria-label="로그아웃" href="/signout-with-chatgpt?return_to=%2F">↗</a> : <a aria-label="로그인" href="/signin-with-chatgpt?return_to=%2F">→</a>}</div>
       </aside>
 
       <div className="fms-workspace">
@@ -81,7 +80,7 @@ export function FmsShell({ children }: { children: React.ReactNode }) {
           <button className="shell-mobile-menu" aria-label="메뉴 열기" onClick={() => setMobileOpen(true)} type="button">☰</button>
           <div className="topbar-title"><span className="mobile-brand">S</span><div><b>{page.title}</b><small>{companyName}</small></div></div>
           <label className="global-search"><span>⌕</span><input aria-label="통합 검색" placeholder="직원, 업무, 현장 통합 검색" /><kbd>Ctrl K</kbd></label>
-          <div className="topbar-actions"><button aria-label="알림" type="button">♢<i /></button>{authenticated ? <span className="top-role">{viewer.accessRole}</span> : <Link className="top-signin" href="/signin-with-chatgpt?return_to=%2F">직원 로그인 · 가입</Link>}<span className="shell-avatar top-avatar">{viewer.initials}</span></div>
+          <div className="topbar-actions"><button aria-label="알림" type="button">♢<i /></button>{authenticated ? <span className="top-role">{viewer.accessRole}</span> : <a className="top-signin" href="/signin-with-chatgpt?return_to=%2F">직원 로그인 · 가입</a>}<span className="shell-avatar top-avatar">{viewer.initials}</span></div>
         </header>
         <main className="fms-main"><div className="page-heading"><div><h1>{page.title}</h1><p>{page.description}</p></div><span className="current-company">{companyName}</span></div>{children}</main>
       </div>
