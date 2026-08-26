@@ -1,0 +1,149 @@
+import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+
+export const companies = sqliteTable('companies', {
+  id: integer('id').primaryKey(),
+  name: text('name').notNull().unique(),
+});
+
+export const employees = sqliteTable('employees', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  authUserId: text('auth_user_id').unique(),
+  email: text('email'),
+  name: text('name').notNull(),
+  department: text('department').notNull().default('미지정'),
+  grade: text('grade').notNull().default('사원'),
+  role: text('role').notNull(),
+  accessRole: text('access_role', { enum: ['EMPLOYEE', 'MANAGER', 'ADMIN'] }).notNull().default('EMPLOYEE'),
+  companyId: integer('company_id').notNull().references(() => companies.id),
+  status: text('status').notNull().default('대기중'),
+  statusDetail: text('status_detail').notNull().default(''),
+  currentTaskId: integer('current_task_id'),
+  currentSiteId: integer('current_site_id'),
+  expectedEndAt: text('expected_end_at'),
+  annualLeaveMinutes: integer('annual_leave_minutes').notNull().default(7200),
+  usedLeaveMinutes: integer('used_leave_minutes').notNull().default(0),
+  scheduledLeaveMinutes: integer('scheduled_leave_minutes').notNull().default(0),
+  updatedAt: text('updated_at').notNull(),
+  joinedAt: text('joined_at').notNull(),
+}, (table) => [
+  index('idx_employees_company_status').on(table.companyId, table.status),
+  index('idx_employees_auth_user_id').on(table.authUserId),
+  index('idx_employees_department').on(table.department),
+]);
+
+export const customers = sqliteTable('customers', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  contactName: text('contact_name'),
+  contactPhone: text('contact_phone'),
+  createdAt: text('created_at').notNull(),
+});
+
+export const workSites = sqliteTable('work_sites', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  address: text('address').notNull(),
+  customerId: integer('customer_id').references(() => customers.id),
+  managerId: integer('manager_id').references(() => employees.id),
+  workType: text('work_type').notNull(),
+  visitStartAt: text('visit_start_at'),
+  visitEndAt: text('visit_end_at'),
+  status: text('status').notNull().default('예정'),
+  progress: integer('progress').notNull().default(0),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => [index('idx_work_sites_status_visit').on(table.status, table.visitStartAt)]);
+
+export const tasks = sqliteTable('tasks', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  category: text('category').notNull(),
+  taskType: text('task_type').notNull(),
+  assigneeId: integer('assignee_id').references(() => employees.id),
+  siteId: integer('site_id').references(() => workSites.id),
+  customerId: integer('customer_id').references(() => customers.id),
+  startDate: text('start_date').notNull(),
+  dueDate: text('due_date').notNull(),
+  priority: text('priority').notNull().default('보통'),
+  status: text('status', { enum: ['예정', '진행중', '검토중', '완료'] }).notNull().default('예정'),
+  progress: integer('progress').notNull().default(0),
+  instruction: text('instruction').notNull().default(''),
+  createdBy: integer('created_by').references(() => employees.id),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => [
+  index('idx_tasks_assignee_status').on(table.assigneeId, table.status),
+  index('idx_tasks_due_status').on(table.dueDate, table.status),
+  index('idx_tasks_site').on(table.siteId),
+]);
+
+export const schedules = sqliteTable('schedules', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  title: text('title').notNull(),
+  scheduleType: text('schedule_type').notNull(),
+  employeeId: integer('employee_id').references(() => employees.id),
+  siteId: integer('site_id').references(() => workSites.id),
+  taskId: integer('task_id').references(() => tasks.id),
+  startAt: text('start_at').notNull(),
+  endAt: text('end_at').notNull(),
+  status: text('status').notNull().default('예정'),
+  createdAt: text('created_at').notNull(),
+}, (table) => [
+  index('idx_schedules_employee_start').on(table.employeeId, table.startAt),
+  index('idx_schedules_site_start').on(table.siteId, table.startAt),
+]);
+
+export const attendanceRecords = sqliteTable('attendance_records', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  employeeId: integer('employee_id').notNull().references(() => employees.id),
+  workDate: text('work_date').notNull(),
+  clockInAt: text('clock_in_at').notNull(),
+  clockOutAt: text('clock_out_at'),
+  siteWorkMinutes: integer('site_work_minutes').notNull().default(0),
+  outsideWorkMinutes: integer('outside_work_minutes').notNull().default(0),
+}, (table) => [
+  index('idx_attendance_work_date').on(table.workDate),
+  uniqueIndex('idx_attendance_employee_date').on(table.employeeId, table.workDate),
+]);
+
+export const leaveRequests = sqliteTable('leave_requests', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  employeeId: integer('employee_id').notNull().references(() => employees.id),
+  leaveType: text('leave_type').notNull(),
+  startAt: text('start_at').notNull(),
+  endAt: text('end_at').notNull(),
+  minutes: integer('minutes').notNull(),
+  reason: text('reason').notNull().default(''),
+  approvalStatus: text('approval_status').notNull().default('대기'),
+  managerComment: text('manager_comment').notNull().default(''),
+  reviewedBy: integer('reviewed_by').references(() => employees.id),
+  reviewedAt: text('reviewed_at'),
+  createdAt: text('created_at').notNull(),
+}, (table) => [
+  index('idx_leave_requests_employee_start').on(table.employeeId, table.startAt),
+  index('idx_leave_requests_approval').on(table.approvalStatus, table.startAt),
+]);
+
+export const statusHistory = sqliteTable('status_history', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  employeeId: integer('employee_id').notNull().references(() => employees.id),
+  status: text('status').notNull(),
+  detail: text('detail').notNull().default(''),
+  taskId: integer('task_id').references(() => tasks.id),
+  siteId: integer('site_id').references(() => workSites.id),
+  startedAt: text('started_at').notNull(),
+  endedAt: text('ended_at'),
+  expectedEndAt: text('expected_end_at'),
+}, (table) => [index('idx_status_history_employee_started').on(table.employeeId, table.startedAt)]);
+
+export const attachments = sqliteTable('attachments', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  entityType: text('entity_type').notNull(),
+  entityId: integer('entity_id').notNull(),
+  fileName: text('file_name').notNull(),
+  objectKey: text('object_key').notNull(),
+  contentType: text('content_type').notNull(),
+  sizeBytes: integer('size_bytes').notNull(),
+  uploadedBy: integer('uploaded_by').notNull().references(() => employees.id),
+  createdAt: text('created_at').notNull(),
+}, (table) => [index('idx_attachments_entity').on(table.entityType, table.entityId)]);
