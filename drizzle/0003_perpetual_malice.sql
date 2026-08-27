@@ -1,0 +1,1 @@
+ALTER TABLE `fms_users` ADD `deleted_at` text;
