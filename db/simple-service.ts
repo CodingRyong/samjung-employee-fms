@@ -1,7 +1,8 @@
 import { env } from 'cloudflare:workers';
+import { validateNewPassword } from '@/app/lib/password-policy';
 
+export type { DailyStatusCode } from '@/app/lib/fms-domain';
 export type AppRole = 'EMPLOYEE' | 'OWNER';
-export type DailyStatusCode = 'WORK' | 'OUTSIDE' | 'LEAVE';
 
 export type AppUser = {
   id: number;
@@ -11,6 +12,7 @@ export type AppUser = {
   companyName: string;
   role: AppRole;
   isActive: boolean;
+  mustChangePassword: boolean;
 };
 
 const companies = [
@@ -19,21 +21,7 @@ const companies = [
   [3, 'COMPANY_ENM', '삼정이엔엠'],
 ] as const;
 
-const seedUsers = [
-  [1, '사장님', 'owner', 1, 'OWNER'],
-  [2, '김철수', 'employee', 3, 'EMPLOYEE'],
-  [3, '박영수', 'user02', 1, 'EMPLOYEE'],
-  [4, '이성호', 'user03', 2, 'EMPLOYEE'],
-  [5, '최은정', 'user04', 1, 'EMPLOYEE'],
-  [6, '정민수', 'user05', 2, 'EMPLOYEE'],
-  [7, '한서연', 'user06', 3, 'EMPLOYEE'],
-  [8, '윤재호', 'user07', 1, 'EMPLOYEE'],
-  [9, '강유진', 'user08', 2, 'EMPLOYEE'],
-  [10, '임도현', 'user09', 3, 'EMPLOYEE'],
-  [11, '서지훈', 'user10', 1, 'EMPLOYEE'],
-  [12, '오수빈', 'user11', 2, 'EMPLOYEE'],
-  [13, '문태성', 'user12', 3, 'EMPLOYEE'],
-] as const;
+let initializationPromise: Promise<void> | null = null;
 
 export function getSimpleD1(): D1Database {
   if (!env.DB) throw new Error('D1 binding DB is unavailable');
@@ -62,6 +50,14 @@ export function koreanDateLabel(date = new Date()) {
 }
 
 export async function ensureSimpleDatabase() {
+  initializationPromise ??= initializeSimpleDatabase().catch((error) => {
+    initializationPromise = null;
+    throw error;
+  });
+  return initializationPromise;
+}
+
+async function initializeSimpleDatabase() {
   const db = getSimpleD1();
   await db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS fms_companies (
@@ -70,7 +66,8 @@ export async function ensureSimpleDatabase() {
     db.prepare(`CREATE TABLE IF NOT EXISTS fms_users (
       id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, login_id TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, company_id INTEGER NOT NULL,
-      role TEXT NOT NULL DEFAULT 'EMPLOYEE', is_active INTEGER NOT NULL DEFAULT 1, deleted_at TEXT,
+      role TEXT NOT NULL DEFAULT 'EMPLOYEE', is_active INTEGER NOT NULL DEFAULT 1,
+      must_change_password INTEGER NOT NULL DEFAULT 0, deleted_at TEXT,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
       FOREIGN KEY(company_id) REFERENCES fms_companies(id)
     )`),
@@ -89,74 +86,66 @@ export async function ensureSimpleDatabase() {
       token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL,
       FOREIGN KEY(user_id) REFERENCES fms_users(id)
     )`),
-    db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_fms_users_login_id ON fms_users(login_id)'),
+    db.prepare(`CREATE TABLE IF NOT EXISTS fms_login_failures (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, key_hash TEXT NOT NULL, failed_at INTEGER NOT NULL
+    )`),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_users_company_active ON fms_users(company_id, is_active)'),
-    db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_daily_statuses_user_date ON daily_statuses(user_id, status_date)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_daily_statuses_date_status ON daily_statuses(status_date, status)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_daily_status_history_user_created ON daily_status_history(user_id, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_sessions_user ON fms_sessions(user_id)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_login_failures_key_time ON fms_login_failures(key_hash, failed_at)'),
   ]);
 
   const userColumns = await db.prepare('PRAGMA table_info(fms_users)').all<{ name: string }>();
   if (!userColumns.results.some((column) => column.name === 'deleted_at')) {
     await db.prepare('ALTER TABLE fms_users ADD COLUMN deleted_at TEXT').run();
   }
+  if (!userColumns.results.some((column) => column.name === 'must_change_password')) {
+    await db.batch([
+      db.prepare('ALTER TABLE fms_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0'),
+      db.prepare("UPDATE fms_users SET must_change_password = 1 WHERE role = 'EMPLOYEE' AND deleted_at IS NULL"),
+    ]);
+  }
 
   const now = new Date().toISOString();
   await db.batch(companies.map(([id, code, name]) =>
-    db.prepare('INSERT OR IGNORE INTO fms_companies (id, code, name, created_at) VALUES (?, ?, ?, ?)').bind(id, code, name, now),
+    db.prepare('INSERT OR IGNORE INTO fms_companies (id, code, name, created_at) VALUES (?, ?, ?, ?)')
+      .bind(id, code, name, now),
   ));
 
-  for (const [id, name, loginId, companyId, role] of seedUsers) {
-    const password = role === 'OWNER' ? env.FMS_OWNER_PASSWORD : env.FMS_EMPLOYEE_INITIAL_PASSWORD;
-    if (!password || password.length < 4) continue;
-    const exists = await db.prepare('SELECT id FROM fms_users WHERE id = ? OR login_id = ?').bind(id, loginId).first();
-    if (exists) continue;
-    const salt = randomHex(16);
-    const passwordHash = await hashPassword(password, salt);
+  const existingOwner = await db.prepare("SELECT id FROM fms_users WHERE role = 'OWNER' OR login_id = 'owner' LIMIT 1").first();
+  if (!existingOwner) {
+    const ownerPassword = env.FMS_OWNER_PASSWORD ?? '';
+    const passwordIssue = validateNewPassword(ownerPassword, 'owner');
+    if (passwordIssue) {
+      throw new Error(`FMS_OWNER_PASSWORD configuration error: ${passwordIssue}`);
+    }
+    const { salt, hash } = await createPassword(ownerPassword);
     await db.prepare(`INSERT INTO fms_users
-      (id, name, login_id, password_hash, password_salt, company_id, role, is_active, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`)
-      .bind(id, name, loginId, passwordHash, salt, companyId, role, now, now).run();
-  }
-
-  if (koreanDate() === '2026-08-26') await seedPreviewStatuses();
-}
-
-async function seedPreviewStatuses() {
-  const db = getSimpleD1();
-  const rows = [
-    [2, 'WORK', null, null, '08:52'], [3, 'OUTSIDE', '강남 OO빌딩', '16:00', '09:15'],
-    [4, 'LEAVE', null, null, '08:30'], [5, 'WORK', null, null, '08:41'],
-    [6, 'OUTSIDE', '수원 OO아파트', '17:30', '10:05'], [7, 'WORK', null, null, '08:48'],
-    [8, 'WORK', null, null, '09:02'], [9, 'LEAVE', null, null, '08:20'],
-    [10, 'OUTSIDE', '성남 OO센터', '15:00', '09:40'], [11, 'WORK', null, null, '08:57'],
-  ] as const;
-  for (const [userId, status, siteName, expectedEndTime, changedTime] of rows) {
-    const createdAt = `2026-08-26T${changedTime}:00+09:00`;
-    await db.prepare(`INSERT OR IGNORE INTO daily_statuses
-      (user_id, status_date, status, site_name, expected_end_time, updated_at) VALUES (?, '2026-08-26', ?, ?, ?, ?)`)
-      .bind(userId, status, siteName, expectedEndTime, createdAt).run();
-    await db.prepare(`INSERT INTO daily_status_history
-      (user_id, status_date, status, site_name, expected_end_time, changed_by_user_id, created_at)
-      SELECT ?, '2026-08-26', ?, ?, ?, ?, ?
-      WHERE NOT EXISTS (SELECT 1 FROM daily_status_history WHERE user_id = ? AND created_at = ?)`)
-      .bind(userId, status, siteName, expectedEndTime, userId, createdAt, userId, createdAt).run();
+      (id, name, login_id, password_hash, password_salt, company_id, role, is_active, must_change_password, created_at, updated_at)
+      VALUES (1, '사장님', 'owner', ?, ?, 1, 'OWNER', 1, 0, ?, ?)`)
+      .bind(hash, salt, now, now).run();
   }
 }
 
 export function userFromRow(row: Record<string, unknown>): AppUser {
   return {
-    id: Number(row.id), name: String(row.name), loginId: String(row.login_id),
-    companyId: Number(row.company_id), companyName: String(row.company_name),
-    role: String(row.role) as AppRole, isActive: Boolean(row.is_active),
+    id: Number(row.id),
+    name: String(row.name),
+    loginId: String(row.login_id),
+    companyId: Number(row.company_id),
+    companyName: String(row.company_name),
+    role: String(row.role) as AppRole,
+    isActive: Boolean(row.is_active),
+    mustChangePassword: Boolean(row.must_change_password),
   };
 }
 
 export async function findUserForLogin(loginId: string) {
   await ensureSimpleDatabase();
   return getSimpleD1().prepare(`SELECT u.*, c.name AS company_name FROM fms_users u
-    JOIN fms_companies c ON c.id = u.company_id WHERE u.login_id = ? AND u.is_active = 1 AND u.deleted_at IS NULL`)
+    JOIN fms_companies c ON c.id = u.company_id
+    WHERE u.login_id = ? AND u.is_active = 1 AND u.deleted_at IS NULL`)
     .bind(loginId).first<Record<string, unknown>>();
 }
 
@@ -186,7 +175,9 @@ async function hashPassword(password: string, salt: string) {
   return toHex(bits);
 }
 
-export function randomToken() { return randomHex(32); }
+export function randomToken() {
+  return randomHex(32);
+}
 
 function randomHex(bytes: number) {
   const data = crypto.getRandomValues(new Uint8Array(bytes));

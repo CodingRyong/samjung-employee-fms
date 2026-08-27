@@ -18,6 +18,21 @@ export async function createAppSession(userId: number) {
   return { token, expires };
 }
 
+export async function replaceAppSessions(userId: number) {
+  await ensureSimpleDatabase();
+  const token = randomToken();
+  const tokenHash = await hashSessionToken(token);
+  const now = new Date();
+  const expires = new Date(now.getTime() + SESSION_DAYS * 24 * 60 * 60 * 1000);
+  const db = getSimpleD1();
+  await db.batch([
+    db.prepare('DELETE FROM fms_sessions WHERE user_id = ?').bind(userId),
+    db.prepare('INSERT INTO fms_sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+      .bind(tokenHash, userId, expires.toISOString(), now.toISOString()),
+  ]);
+  return { token, expires };
+}
+
 export async function getCurrentAppUser(): Promise<AppUser | null> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value;
@@ -28,6 +43,9 @@ export async function getCurrentAppUser(): Promise<AppUser | null> {
     JOIN fms_users u ON u.id = s.user_id JOIN fms_companies c ON c.id = u.company_id
     WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1 AND u.deleted_at IS NULL`)
     .bind(tokenHash, new Date().toISOString()).first<Record<string, unknown>>();
+  if (!row) {
+    await getSimpleD1().prepare('DELETE FROM fms_sessions WHERE token_hash = ?').bind(tokenHash).run();
+  }
   return row ? userFromRow(row) : null;
 }
 
@@ -43,6 +61,7 @@ export async function deleteCurrentSession() {
 export async function requireAppUser(role?: AppRole) {
   const user = await getCurrentAppUser();
   if (!user) redirect('/');
+  if (user.mustChangePassword && role) redirect('/change-password');
   if (role && user.role !== role) redirect(user.role === 'OWNER' ? '/owner' : '/today');
   return user;
 }

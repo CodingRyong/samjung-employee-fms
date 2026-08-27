@@ -27,20 +27,21 @@ Node.js 22.13 이상이 필요합니다.
 npm install
 ```
 
-`.dev.vars.example`을 `.dev.vars`로 복사한 다음, 두 비밀번호를 각각 안전한 값으로 변경합니다.
+`.dev.vars.example`을 `.dev.vars`로 복사한 다음, OWNER 최초 비밀번호를 문자와 숫자를 포함한 10자 이상의 안전한 값으로 변경합니다.
 
 ```bash
 cp .dev.vars.example .dev.vars
 npm run dev
 ```
 
-Windows PowerShell에서는 복사 명령으로 `Copy-Item .dev.vars.example .dev.vars`를 사용할 수 있습니다. 최초 실행 시 환경변수가 있을 때만 샘플 관리자와 직원 계정이 생성됩니다.
+Windows PowerShell에서는 복사 명령으로 `Copy-Item .dev.vars.example .dev.vars`를 사용할 수 있습니다. 빈 DB에서는 OWNER 계정만 준비되며 직원은 OWNER 화면에서 직원별 초기 비밀번호로 추가합니다. 직원은 다음 로그인에서 개인 비밀번호로 반드시 변경합니다.
 
 ## 검증
 
 ```bash
 npm run build
 npm run lint
+npm run test
 ```
 
 데이터베이스 스키마를 변경한 경우 마이그레이션을 생성하고 `drizzle/`을 함께 커밋합니다.

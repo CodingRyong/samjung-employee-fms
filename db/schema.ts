@@ -165,6 +165,7 @@ export const fmsUsers = sqliteTable('fms_users', {
   companyId: integer('company_id').notNull().references(() => fmsCompanies.id),
   role: text('role', { enum: ['EMPLOYEE', 'OWNER'] }).notNull().default('EMPLOYEE'),
   isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  mustChangePassword: integer('must_change_password', { mode: 'boolean' }).notNull().default(false),
   deletedAt: text('deleted_at'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
@@ -189,7 +190,7 @@ export const dailyStatusHistory = sqliteTable('daily_status_history', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   userId: integer('user_id').notNull().references(() => fmsUsers.id),
   statusDate: text('status_date').notNull(),
-  status: text('status', { enum: ['WORK', 'OUTSIDE', 'LEAVE'] }).notNull(),
+  status: text('status', { enum: ['WORK', 'OUTSIDE', 'LEAVE', 'UNREGISTERED'] }).notNull(),
   siteName: text('site_name'),
   expectedEndTime: text('expected_end_time'),
   changedByUserId: integer('changed_by_user_id').notNull().references(() => fmsUsers.id),
@@ -202,3 +203,9 @@ export const fmsSessions = sqliteTable('fms_sessions', {
   expiresAt: text('expires_at').notNull(),
   createdAt: text('created_at').notNull(),
 }, (table) => [index('idx_fms_sessions_user').on(table.userId)]);
+
+export const fmsLoginFailures = sqliteTable('fms_login_failures', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  keyHash: text('key_hash').notNull(),
+  failedAt: integer('failed_at').notNull(),
+}, (table) => [index('idx_fms_login_failures_key_time').on(table.keyHash, table.failedAt)]);
