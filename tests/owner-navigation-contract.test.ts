@@ -148,3 +148,17 @@ test('직원관리는 전체 조직 데이터를 내려받지 않고 서버 검�
   assert.match(employeeManagement, /requestVersion/);
   assert.doesNotMatch(employeeManagement, /employees\.filter/);
 });
+
+test('직원 추가 폼은 회사 로딩과 입력 검증을 저장 상태와 구분한다', () => {
+  assert.match(employeeManagement, /const fallbackCompanyId = data\.companies\.find/);
+  assert.match(employeeManagement, /setForm\(\(current\) => current\.id \|\| current\.companyId \|\| !fallbackCompanyId/);
+  assert.match(employeeManagement, /\{ \.\.\.current, companyId: fallbackCompanyId \}/);
+  assert.match(employeeManagement, /\{!form\.companyId && <option value=\{0\}>회사 선택<\/option>\}/);
+  assert.match(employeeManagement, /validateNewPassword\(form\.password, normalizedLoginId\)/);
+  assert.match(employeeManagement, /className="form-validation-message"/);
+  assert.match(employeeManagement, /aria-busy=\{saving\}/);
+  assert.match(employeeManagement, /disabled=\{saving \|\| Boolean\(saveIssue\)\}/);
+
+  assert.match(styles, /button:disabled \{ cursor: not-allowed; opacity: \.55; \}/);
+  assert.match(styles, /button\.is-pending:disabled, button\[aria-busy="true"\]:disabled \{ cursor: wait; \}/);
+});

@@ -82,7 +82,8 @@ button, a {
 }
 input, select, textarea { transition: background-color var(--motion-ui) var(--motion-ease), border-color var(--motion-ui) var(--motion-ease), box-shadow var(--motion-ui) var(--motion-ease); }
 button { cursor: pointer; }
-button:disabled { cursor: wait; opacity: .55; }
+button:disabled { cursor: not-allowed; opacity: .55; }
+button.is-pending:disabled, button[aria-busy="true"]:disabled { cursor: wait; }
 button:active:not(:disabled), a:active { opacity: .9; }
 a { color: inherit; text-decoration: none; }
 
@@ -640,6 +641,7 @@ a { color: inherit; text-decoration: none; }
 }
 
 .password-help { margin: -6px 0 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
+.form-validation-message { margin: 16px 0 -10px; color: var(--danger); font-size: 13px; font-weight: 700; line-height: 1.5; }
 .back-link { display: block; margin-top: 26px; color: var(--ink); font-size: 14px; font-weight: 800; text-align: center; text-decoration: underline; text-underline-offset: 4px; }
 .password-change-panel { width: min(100% - 64px, 560px); }
 

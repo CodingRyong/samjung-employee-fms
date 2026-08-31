@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, PASSWORD_REQUIREMENTS } from '@/app/lib/password-policy';
+import {
+  PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, PASSWORD_REQUIREMENTS, validateNewPassword,
+} from '@/app/lib/password-policy';
 import { useAccessibleDialog } from '@/app/lib/useAccessibleDialog';
 import { useDialogPresence } from '@/app/lib/useDialogPresence';
 
@@ -18,6 +20,7 @@ type EmployeeData = {
 };
 
 const emptyForm: FormState = { name: '', loginId: '', password: '', companyId: 0, isActive: true };
+const loginIdPattern = /^[a-z0-9._-]{3,40}$/;
 
 export function EmployeeManagement() {
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -70,13 +73,17 @@ export function EmployeeManagement() {
   }, []);
 
   const applyEmployees = useCallback((data: EmployeeData) => {
+    const fallbackCompanyId = data.companies.find((company) => company.status === 'ACTIVE')?.id
+      ?? data.companies[0]?.id ?? 0;
     setEmployees(data.employees);
     setCompanies(data.companies);
     setCompanyCounts(data.companyCounts);
     setPagination(data.pagination);
     setPage(data.pagination.page);
-    setCompanyFilter((current) => current || data.companies.find((company) => company.status === 'ACTIVE')?.id
-      || data.companies[0]?.id || 0);
+    setCompanyFilter((current) => current || fallbackCompanyId);
+    setForm((current) => current.id || current.companyId || !fallbackCompanyId
+      ? current
+      : { ...current, companyId: fallbackCompanyId });
     setLoadError('');
     setHasLoaded(true);
   }, []);
@@ -136,6 +143,22 @@ export function EmployeeManagement() {
       .catch((requestError: unknown) => setLoadError(requestError instanceof Error ? requestError.message : '직원 정보를 불러오지 못했습니다.'));
   }, []);
 
+  const normalizedLoginId = form.loginId.trim().toLowerCase();
+  const passwordIssue = !form.id || form.password
+    ? validateNewPassword(form.password, normalizedLoginId)
+    : null;
+  const saveIssue = !form.name.trim()
+    ? '이름을 입력해 주세요.'
+    : !loginIdPattern.test(normalizedLoginId)
+      ? '로그인 아이디는 영문, 숫자, 점, 밑줄, 하이픈을 사용해 3~40자로 입력해 주세요.'
+      : !form.companyId
+        ? '소속 회사를 선택해 주세요.'
+        : passwordIssue
+          ? passwordIssue
+          : form.id && reason.trim().length < 2
+            ? '수정 사유를 2자 이상 입력해 주세요.'
+            : '';
+
   function edit(employee: Employee) {
     setCompanyFilter(employee.companyId);
     setForm({ id: employee.id, name: employee.name, loginId: employee.loginId, password: '', companyId: employee.companyId, isActive: employee.isActive });
@@ -158,8 +181,8 @@ export function EmployeeManagement() {
   }
 
   async function save() {
-    if (form.id && reason.trim().length < 2) {
-      setError('수정 사유를 2자 이상 입력해 주세요.');
+    if (saveIssue) {
+      setError(saveIssue);
       return;
     }
     setSaving(true);
@@ -219,7 +242,7 @@ export function EmployeeManagement() {
 
   return (
     <main className="owner-page">
-      <header className="owner-page-head compact"><div><span>직원관리</span><h1>직원 계정을 간단하게 관리하세요</h1><p>업무에 필요한 최소 정보만 저장합니다.</p></div><button className="header-primary" onClick={add} type="button">직원 추가</button></header>
+      <header className="owner-page-head compact"><div><span>직원관리</span><h1>직원 계정을 간단하게 관리하세요</h1><p>업무에 필요한 최소 정보만 저장합니다.</p></div><button className="header-primary" disabled={!hasLoaded || !companies.some((company) => company.status === 'ACTIVE')} onClick={add} type="button">직원 추가</button></header>
       {loadError && <div className="load-error" role="alert"><span>{loadError}</span><button onClick={() => void load()} type="button">다시 시도</button></div>}
       <section className="management-company-tabs" aria-label="회사별 직원 분류">{companies.map((company) => <button aria-pressed={companyFilter === company.id} className={companyFilter === company.id ? 'active' : ''} key={company.id} onClick={() => { setCompanyFilter(company.id); setSearch(''); setDebouncedSearch(''); setPage(1); }} type="button"><span>{company.name}{company.status === 'INACTIVE' ? ' · 비활성' : ''}</span><strong>{companyCounts.find((count) => count.companyId === company.id)?.total ?? 0}<small>명</small></strong></button>)}</section>
       <section className="employee-list-section management-section">
@@ -233,7 +256,7 @@ export function EmployeeManagement() {
         if (dialogPresence.value === 'delete') setDeleteConfirm(false);
         else setOpen(false);
       }} role="presentation">{dialogPresence.value === 'form'
-? <section aria-labelledby="employee-form-title" aria-modal="true" className="simple-modal employee-form-modal" key="form" onKeyDown={onDialogKeyDown} ref={dialogRef} role="dialog" tabIndex={-1}><button aria-label="닫기" className="modal-close" disabled={saving} onClick={() => setOpen(false)} type="button">×</button><span className="modal-eyebrow">{form.id ? '직원정보 수정' : '신규 직원'}</span><h2 id="employee-form-title">{form.id ? `${form.name} 정보` : '직원 추가'}</h2><div className="employee-form-grid"><label>이름<input maxLength={30} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label><label>로그인 아이디<input autoCapitalize="none" maxLength={40} value={form.loginId} onChange={(event) => setForm({ ...form, loginId: event.target.value })} /></label><label className="full">{form.id ? '새 비밀번호 (변경 시에만)' : '초기 비밀번호'}<span className="password-input-wrap"><input maxLength={PASSWORD_MAX_LENGTH} minLength={form.id ? undefined : PASSWORD_MIN_LENGTH} type={showPassword ? 'text' : 'password'} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /><button aria-label={`비밀번호 ${showPassword ? '숨기기' : '보기'}`} aria-pressed={showPassword} onClick={() => setShowPassword((value) => !value)} type="button">{showPassword ? '숨기기' : '보기'}</button></span><small className="password-help">{PASSWORD_REQUIREMENTS} 저장하면 기존 로그인은 해제되고 직원이 다음 로그인에서 다시 변경합니다.</small></label><label className="full">소속 회사<select value={form.companyId} onChange={(event) => setForm({ ...form, companyId: Number(event.target.value) })}>{companies.map((company) => <option disabled={company.status === 'INACTIVE' && company.id !== form.companyId} key={company.id} value={company.id}>{company.name}{company.status === 'INACTIVE' ? ' (비활성)' : ''}</option>)}</select></label><label className="active-toggle full"><input checked={form.isActive} type="checkbox" onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /><span><strong>계정 사용</strong><small>끄면 해당 직원의 기존 로그인도 즉시 해제됩니다.</small></span></label>{form.id && <label className="full correction-reason">수정 사유 <span>필수</span><textarea maxLength={300} placeholder="예: 소속 회사 변경 요청 반영" value={reason} onChange={(event) => setReason(event.target.value)} /></label>}</div>{error && <p className="form-error" role="alert">{error}</p>}<div className="modal-actions"><button disabled={saving} onClick={() => setOpen(false)} type="button">취소</button><button className="primary" disabled={saving || !form.companyId || Boolean(form.id && reason.trim().length < 2)} onClick={() => void save()} type="button">{saving ? '저장 중…' : form.id ? '수정 저장' : '직원 추가'}</button></div>{form.id && <button className="employee-delete-button" disabled={saving} onClick={() => { setError(''); setDeleteReason(''); setDeleteRequestKey(crypto.randomUUID()); setDeleteConfirm(true); }} type="button">직원 삭제</button>}</section>
+? <section aria-labelledby="employee-form-title" aria-modal="true" className="simple-modal employee-form-modal" key="form" onKeyDown={onDialogKeyDown} ref={dialogRef} role="dialog" tabIndex={-1}><button aria-label="닫기" className="modal-close" disabled={saving} onClick={() => setOpen(false)} type="button">×</button><span className="modal-eyebrow">{form.id ? '직원정보 수정' : '신규 직원'}</span><h2 id="employee-form-title">{form.id ? `${form.name} 정보` : '직원 추가'}</h2><div className="employee-form-grid"><label>이름<input maxLength={30} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label><label>로그인 아이디<input autoCapitalize="none" maxLength={40} value={form.loginId} onChange={(event) => setForm({ ...form, loginId: event.target.value })} /></label><label className="full">{form.id ? '새 비밀번호 (변경 시에만)' : '초기 비밀번호'}<span className="password-input-wrap"><input aria-describedby="employee-password-help employee-form-guidance" maxLength={PASSWORD_MAX_LENGTH} minLength={form.id ? undefined : PASSWORD_MIN_LENGTH} type={showPassword ? 'text' : 'password'} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /><button aria-label={`비밀번호 ${showPassword ? '숨기기' : '보기'}`} aria-pressed={showPassword} onClick={() => setShowPassword((value) => !value)} type="button">{showPassword ? '숨기기' : '보기'}</button></span><small className="password-help" id="employee-password-help">{PASSWORD_REQUIREMENTS} 저장하면 기존 로그인은 해제되고 직원이 다음 로그인에서 다시 변경합니다.</small></label><label className="full">소속 회사<select value={form.companyId} onChange={(event) => setForm({ ...form, companyId: Number(event.target.value) })}>{!form.companyId && <option value={0}>회사 선택</option>}{companies.map((company) => <option disabled={company.status === 'INACTIVE' && company.id !== form.companyId} key={company.id} value={company.id}>{company.name}{company.status === 'INACTIVE' ? ' (비활성)' : ''}</option>)}</select></label><label className="active-toggle full"><input checked={form.isActive} type="checkbox" onChange={(event) => setForm({ ...form, isActive: event.target.checked })} /><span><strong>계정 사용</strong><small>끄면 해당 직원의 기존 로그인도 즉시 해제됩니다.</small></span></label>{form.id && <label className="full correction-reason">수정 사유 <span>필수</span><textarea maxLength={300} placeholder="예: 소속 회사 변경 요청 반영" value={reason} onChange={(event) => setReason(event.target.value)} /></label>}</div>{error && <p className="form-error" role="alert">{error}</p>}{saveIssue && !saving && <p className="form-validation-message" id="employee-form-guidance" role="status">{saveIssue}</p>}<div className="modal-actions"><button disabled={saving} onClick={() => setOpen(false)} type="button">취소</button><button aria-busy={saving} aria-describedby={saveIssue ? 'employee-form-guidance' : undefined} className={`primary${saving ? ' is-pending' : ''}`} disabled={saving || Boolean(saveIssue)} onClick={() => void save()} type="button">{saving ? '저장 중…' : form.id ? '수정 저장' : '직원 추가'}</button></div>{form.id && <button className="employee-delete-button" disabled={saving} onClick={() => { setError(''); setDeleteReason(''); setDeleteRequestKey(crypto.randomUUID()); setDeleteConfirm(true); }} type="button">직원 삭제</button>}</section>
         : <section aria-labelledby="delete-employee-title" aria-modal="true" className="simple-modal confirm-modal" key="delete" onKeyDown={onDialogKeyDown} ref={dialogRef} role="alertdialog" tabIndex={-1}><span className="confirm-icon delete">삭</span><h2 id="delete-employee-title">{form.name} 직원을 삭제할까요?</h2><p>직원목록에서 제거되고 더 이상 로그인할 수 없습니다. 기존 상태기록은 보존됩니다.</p><label className="correction-reason">삭제 사유 <span>필수</span><textarea autoFocus maxLength={300} placeholder="예: 퇴사 처리" value={deleteReason} onChange={(event) => setDeleteReason(event.target.value)} /></label>{error && <p className="form-error" role="alert">{error}</p>}<div className="modal-actions"><button disabled={saving} onClick={() => setDeleteConfirm(false)} type="button">취소</button><button className="primary danger" disabled={saving || deleteReason.trim().length < 2} onClick={() => void deleteEmployee()} type="button">{saving ? '처리 중…' : '삭제 확인'}</button></div></section>}
       </div>}
     </main>
