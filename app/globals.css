@@ -988,8 +988,9 @@ a { color: inherit; text-decoration: none; }
 .load-error button { min-height: 44px; padding: 0 16px; border: 1px solid var(--danger); border-radius: 999px; background: #fff; color: var(--danger); font-size: 13px; font-weight: 900; }
 .page-error { margin: 20px 0 0; }
 
-.owner-mobile-actions { display: flex; align-items: center; gap: 10px; }
-.owner-mobile-actions a, .owner-mobile-actions button { min-height: 44px; padding: 0 14px; border: 0; border-radius: 999px; background: var(--cloud); color: var(--ink); font-size: 13px; font-weight: 800; }
+.owner-mobile-actions { display: flex; align-items: center; gap: 2px; }
+.owner-mobile-actions a, .owner-mobile-actions button { display: inline-flex; min-height: 36px; align-items: center; justify-content: center; padding: 0 9px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.owner-mobile-actions .owner-mobile-logout { margin-left: 4px; padding-left: 12px; border-left: 1px solid var(--line-soft); border-radius: 0; color: var(--ink); }
 
 @media (hover: hover) {
   .login-form > button:not(.password-visibility-button):not(:disabled):hover,
@@ -1000,11 +1001,11 @@ a { color: inherit; text-decoration: none; }
   .refresh-note button:hover,
   .modal-actions button:not(.primary):hover,
   .modal-close:hover,
-  .owner-mobile-actions a:hover,
-  .owner-mobile-actions button:hover,
   .employee-account-links a:hover,
   .employee-account-links button:hover,
   .password-visibility-button:hover { border-color: var(--ink); background: #e9e9e9; }
+  .owner-mobile-actions a:hover,
+  .owner-mobile-actions button:hover { background: var(--cloud); color: var(--ink); }
   .owner-account-actions a:hover,
   .owner-account-actions button:hover { background: #e9e9e9; }
   .company-filters button:not(.active):hover,
@@ -1076,7 +1077,7 @@ a { color: inherit; text-decoration: none; }
 
   .owner-sidebar { display: none; }
   .owner-workspace { margin-left: 0; }
-  .owner-mobile-header { display: flex; min-height: 72px; align-items: stretch; flex-direction: column; justify-content: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line-soft); background: #fff; }
+  .owner-mobile-header { display: flex; min-height: 0; align-items: stretch; flex-direction: column; justify-content: center; gap: 4px; padding: 10px 16px 8px; border-bottom: 1px solid var(--line-soft); background: #fff; }
   .owner-mobile-header .owner-brand { gap: 9px; }
   .owner-mobile-header .owner-brand-logo { width: 40px; height: 34px; }
   .owner-mobile-header .owner-brand-logo::before { width: 57px; height: 57px; }
@@ -1085,9 +1086,10 @@ a { color: inherit; text-decoration: none; }
   .owner-mobile-nav { display: flex; padding: 0 8px; border-bottom: 1px solid var(--line-soft); background: #fff; overflow-x: auto; }
   .owner-mobile-nav a { min-height: 52px; padding: 0 13px; border-bottom: 3px solid transparent; color: var(--muted); font-size: 13px; font-weight: 800; line-height: 52px; white-space: nowrap; }
   .owner-mobile-nav a.active { border-color: var(--ink); color: var(--ink); }
-  .owner-mobile-actions { justify-content: flex-start; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+  .owner-mobile-actions { justify-content: flex-end; gap: 0; overflow-x: auto; scrollbar-width: none; }
   .owner-mobile-actions::-webkit-scrollbar { display: none; }
-  .owner-mobile-actions a, .owner-mobile-actions button { min-height: 44px; flex: 0 0 auto; padding: 0 12px; font-size: 12px; white-space: nowrap; }
+  .owner-mobile-actions a, .owner-mobile-actions button { min-height: 36px; flex: 0 0 auto; padding: 0 7px; font-size: 11px; }
+  .owner-mobile-actions .owner-mobile-logout { margin-left: 3px; padding-left: 10px; }
 
   .owner-page { padding: 34px 16px 48px; }
   .owner-page.dashboard-page { padding-top: 28px; }

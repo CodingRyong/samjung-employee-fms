@@ -82,6 +82,23 @@ test('활성·focus·반응형 메뉴 상태와 reduced-motion의 정적 로고 
   assert.doesNotMatch(reducedMotion, /transform: none !important/);
 });
 
+test('모바일 보조 메뉴는 기능을 유지하면서 작은 텍스트 액션으로 표시한다', () => {
+  assert.match(ownerFrame, /aria-label="관리 및 계정" className="owner-mobile-actions" role="group"/);
+  assert.match(ownerFrame, /className="owner-mobile-logout"/);
+  assert.match(ownerFrame, /href="\/platform">플랫폼/);
+  assert.match(ownerFrame, /href="\/owner\/operations">운영/);
+  assert.match(ownerFrame, /href="\/change-password">비밀번호/);
+
+  const actionsRule = styles.match(/\.owner-mobile-actions a, \.owner-mobile-actions button \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(actionsRule, /min-height: 36px/);
+  assert.match(actionsRule, /background: transparent/);
+  assert.match(actionsRule, /color: var\(--muted\)/);
+  assert.doesNotMatch(actionsRule, /border-radius: 999px|background: var\(--cloud\)/);
+  assert.match(styles, /\.owner-mobile-actions \.owner-mobile-logout \{[^}]*border-left: 1px solid var\(--line-soft\)/);
+  assert.match(styles, /\.owner-mobile-actions \{ justify-content: flex-end; gap: 0; overflow-x: auto/);
+  assert.match(styles, /\.owner-mobile-actions a, \.owner-mobile-actions button \{ min-height: 36px; flex: 0 0 auto/);
+});
+
 test('PWA 연결 상태는 서버와 브라우저의 첫 화면을 동일하게 렌더링한다', () => {
   assert.match(pwaManager, /const \[online, setOnline\] = useState\(true\)/);
   assert.match(pwaManager, /setOnline\(navigator\.onLine\)/);

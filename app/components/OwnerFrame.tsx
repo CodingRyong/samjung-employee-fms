@@ -57,7 +57,7 @@ export function OwnerFrame({ user, children }: { user: AppUser; children: React.
         <div className="owner-account"><span>{user.name.slice(0, 1)}</span><div className="owner-account-meta"><strong>{user.name}</strong><small>{roleLabel}</small></div><div className="owner-account-actions">{user.role === 'PLATFORM_ADMIN' && <a href="/platform">플랫폼</a>}<a href="/owner/companies">회사</a><a href="/owner/operations">운영</a><a href="/change-password">비밀번호</a><button aria-label="로그아웃" onClick={logout} type="button">나가기</button></div></div>
       </aside>
       <div className="owner-workspace">
-        <header className="owner-mobile-header"><OwnerBrand /><div className="owner-mobile-actions">{user.role === 'PLATFORM_ADMIN' && <a href="/platform">플랫폼</a>}<a href="/owner/operations">운영</a><a href="/change-password">비밀번호</a><button onClick={logout} type="button">로그아웃</button></div></header>
+        <header className="owner-mobile-header"><OwnerBrand /><div aria-label="관리 및 계정" className="owner-mobile-actions" role="group">{user.role === 'PLATFORM_ADMIN' && <a href="/platform">플랫폼</a>}<a href="/owner/operations">운영</a><a href="/change-password">비밀번호</a><button className="owner-mobile-logout" onClick={logout} type="button">로그아웃</button></div></header>
         <nav className="owner-mobile-nav" aria-label="관리자 메뉴">{nav.map(([label, href]) => { const active = isActivePath(pathname, href); return <a aria-current={active ? 'page' : undefined} className={active ? 'active' : ''} href={href} key={href}>{label}</a>; })}</nav>
         {children}
       </div>
