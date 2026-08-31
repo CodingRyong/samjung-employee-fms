@@ -7,6 +7,12 @@ import {
 export const SESSION_COOKIE = 'samjung_fms_session';
 const SESSION_DAYS = 7;
 
+export function homeForRole(role: AppRole) {
+  if (role === 'PLATFORM_ADMIN') return '/platform';
+  if (role === 'ORG_ADMIN') return '/owner';
+  return '/today';
+}
+
 export async function createAppSession(userId: number) {
   await ensureSimpleDatabase();
   const token = randomToken();
@@ -39,9 +45,15 @@ export async function getCurrentAppUser(): Promise<AppUser | null> {
   if (!token) return null;
   await ensureSimpleDatabase();
   const tokenHash = await hashSessionToken(token);
-  const row = await getSimpleD1().prepare(`SELECT u.*, c.name AS company_name FROM fms_sessions s
-    JOIN fms_users u ON u.id = s.user_id JOIN fms_companies c ON c.id = u.company_id
-    WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1 AND u.deleted_at IS NULL`)
+  const row = await getSimpleD1().prepare(`SELECT u.*, c.name AS company_name,
+      o.name AS organization_name, o.slug AS organization_slug,
+      o.status AS organization_status, o.timezone AS organization_timezone
+    FROM fms_sessions s
+    JOIN fms_users u ON u.id = s.user_id
+    JOIN fms_companies c ON c.id = u.company_id AND c.organization_id = u.organization_id
+    JOIN fms_organizations o ON o.id = u.organization_id
+    WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1 AND u.deleted_at IS NULL
+      AND (u.role = 'PLATFORM_ADMIN' OR (o.status = 'ACTIVE' AND c.status = 'ACTIVE'))`)
     .bind(tokenHash, new Date().toISOString()).first<Record<string, unknown>>();
   if (!row) {
     await getSimpleD1().prepare('DELETE FROM fms_sessions WHERE token_hash = ?').bind(tokenHash).run();
@@ -58,11 +70,12 @@ export async function deleteCurrentSession() {
     .bind(await hashSessionToken(token)).run();
 }
 
-export async function requireAppUser(role?: AppRole) {
+export async function requireAppUser(role?: AppRole | AppRole[]) {
   const user = await getCurrentAppUser();
   if (!user) redirect('/');
   if (user.mustChangePassword && role) redirect('/change-password');
-  if (role && user.role !== role) redirect(user.role === 'OWNER' ? '/owner' : '/today');
+  const roles = role ? (Array.isArray(role) ? role : [role]) : null;
+  if (roles && !roles.includes(user.role)) redirect(homeForRole(user.role));
   return user;
 }
 

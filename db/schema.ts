@@ -149,14 +149,42 @@ export const attachments = sqliteTable('attachments', {
   createdAt: text('created_at').notNull(),
 }, (table) => [index('idx_attachments_entity').on(table.entityType, table.entityId)]);
 
-// 직원 현황 전용 FMS v2. 기존 운영 데이터는 보존하고 새 단순 모델만 사용한다.
-export const fmsCompanies = sqliteTable('fms_companies', {
-  id: integer('id').primaryKey(),
-  code: text('code').notNull().unique(),
-  name: text('name').notNull().unique(),
+// 직원 현황 전용 FMS. 위의 초기 통합 플랫폼 모델은 활성 FMS route에서 사용하지 않는다.
+export const fmsOrganizations = sqliteTable('fms_organizations', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  slug: text('slug').notNull().unique(),
+  status: text('status', { enum: ['ACTIVE', 'SUSPENDED', 'ARCHIVED'] }).notNull().default('ACTIVE'),
   timezone: text('timezone').notNull().default('Asia/Seoul'),
   createdAt: text('created_at').notNull(),
-});
+  updatedAt: text('updated_at').notNull(),
+}, (table) => [
+  index('idx_fms_organizations_status_name').on(table.status, table.name),
+]);
+
+export const fmsTenantMigrationIssues = sqliteTable('fms_tenant_migration_issues', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  tableName: text('table_name').notNull(),
+  recordId: integer('record_id').notNull(),
+  issue: text('issue').notNull(),
+  detectedAt: text('detected_at').notNull(),
+}, (table) => [
+  uniqueIndex('idx_fms_tenant_migration_issue_record').on(table.tableName, table.recordId, table.issue),
+]);
+
+export const fmsCompanies = sqliteTable('fms_companies', {
+  id: integer('id').primaryKey(),
+  // Existing D1 tables receive this column additively with DEFAULT 1. Runtime triggers enforce the FK.
+  organizationId: integer('organization_id').notNull().default(1),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull().unique(),
+  status: text('status', { enum: ['ACTIVE', 'INACTIVE'] }).notNull().default('ACTIVE'),
+  timezone: text('timezone').notNull().default('Asia/Seoul'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+}, (table) => [
+  index('idx_fms_companies_org_status').on(table.organizationId, table.status, table.name),
+]);
 
 export const fmsUsers = sqliteTable('fms_users', {
   id: integer('id').primaryKey({ autoIncrement: true }),
@@ -164,8 +192,9 @@ export const fmsUsers = sqliteTable('fms_users', {
   loginId: text('login_id').notNull().unique(),
   passwordHash: text('password_hash').notNull(),
   passwordSalt: text('password_salt').notNull(),
+  organizationId: integer('organization_id').notNull().default(1),
   companyId: integer('company_id').notNull().references(() => fmsCompanies.id),
-  role: text('role', { enum: ['EMPLOYEE', 'OWNER'] }).notNull().default('EMPLOYEE'),
+  role: text('role', { enum: ['EMPLOYEE', 'ORG_ADMIN', 'PLATFORM_ADMIN'] }).notNull().default('EMPLOYEE'),
   isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
   mustChangePassword: integer('must_change_password', { mode: 'boolean' }).notNull().default(false),
   deletedAt: text('deleted_at'),
@@ -173,10 +202,13 @@ export const fmsUsers = sqliteTable('fms_users', {
   updatedAt: text('updated_at').notNull(),
 }, (table) => [
   index('idx_fms_users_company_active').on(table.companyId, table.isActive),
+  index('idx_fms_users_org_company_active').on(table.organizationId, table.companyId, table.isActive),
+  index('idx_fms_users_org_role_active').on(table.organizationId, table.role, table.isActive),
 ]);
 
 export const fmsOwnerCompanyAccess = sqliteTable('fms_owner_company_access', {
   ownerUserId: integer('owner_user_id').notNull().references(() => fmsUsers.id),
+  organizationId: integer('organization_id').notNull().default(1),
   companyId: integer('company_id').notNull().references(() => fmsCompanies.id),
   createdAt: text('created_at').notNull(),
 }, (table) => [
@@ -186,6 +218,7 @@ export const fmsOwnerCompanyAccess = sqliteTable('fms_owner_company_access', {
 
 export const dailyStatuses = sqliteTable('daily_statuses', {
   id: integer('id').primaryKey({ autoIncrement: true }),
+  organizationId: integer('organization_id').notNull().default(1),
   userId: integer('user_id').notNull().references(() => fmsUsers.id),
   statusDate: text('status_date').notNull(),
   status: text('status', { enum: ['UNREGISTERED', 'WORKING', 'OUTSIDE', 'OFF_WORK', 'LEAVE'] }).notNull(),
@@ -195,10 +228,12 @@ export const dailyStatuses = sqliteTable('daily_statuses', {
 }, (table) => [
   uniqueIndex('idx_daily_statuses_user_date').on(table.userId, table.statusDate),
   index('idx_daily_statuses_date_status').on(table.statusDate, table.status),
+  index('idx_daily_statuses_org_date_status').on(table.organizationId, table.statusDate, table.status),
 ]);
 
 export const dailyStatusHistory = sqliteTable('daily_status_history', {
   id: integer('id').primaryKey({ autoIncrement: true }),
+  organizationId: integer('organization_id').notNull().default(1),
   userId: integer('user_id').notNull().references(() => fmsUsers.id),
   statusDate: text('status_date').notNull(),
   status: text('status', {
@@ -208,10 +243,14 @@ export const dailyStatusHistory = sqliteTable('daily_status_history', {
   expectedEndTime: text('expected_end_time'),
   changedByUserId: integer('changed_by_user_id').notNull().references(() => fmsUsers.id),
   createdAt: text('created_at').notNull(),
-}, (table) => [index('idx_daily_status_history_user_created').on(table.userId, table.createdAt)]);
+}, (table) => [
+  index('idx_daily_status_history_user_created').on(table.userId, table.createdAt),
+  index('idx_daily_status_history_org_created').on(table.organizationId, table.createdAt),
+]);
 
 export const employeeStatusEvents = sqliteTable('employee_status_events', {
   id: integer('id').primaryKey({ autoIncrement: true }),
+  organizationId: integer('organization_id').notNull().default(1),
   companyId: integer('company_id').notNull().references(() => fmsCompanies.id),
   employeeId: integer('employee_id').notNull().references(() => fmsUsers.id),
   eventType: text('event_type', {
@@ -233,6 +272,10 @@ export const employeeStatusEvents = sqliteTable('employee_status_events', {
 }, (table) => [
   index('idx_employee_status_events_employee_date').on(table.employeeId, table.statusDate, table.occurredAt),
   index('idx_employee_status_events_company_date').on(table.companyId, table.statusDate, table.eventType),
+  index('idx_employee_status_events_org_employee_date')
+    .on(table.organizationId, table.employeeId, table.statusDate, table.occurredAt),
+  index('idx_employee_status_events_org_company_date')
+    .on(table.organizationId, table.companyId, table.statusDate, table.eventType),
   uniqueIndex('idx_employee_status_events_request_key').on(table.requestKey),
   uniqueIndex('idx_employee_status_events_legacy_history').on(table.legacyHistoryId),
   uniqueIndex('idx_employee_status_events_legacy_status').on(table.legacyStatusId),
@@ -240,6 +283,7 @@ export const employeeStatusEvents = sqliteTable('employee_status_events', {
 
 export const employeeLeaves = sqliteTable('employee_leaves', {
   id: integer('id').primaryKey({ autoIncrement: true }),
+  organizationId: integer('organization_id').notNull().default(1),
   companyId: integer('company_id').notNull().references(() => fmsCompanies.id),
   employeeId: integer('employee_id').notNull().references(() => fmsUsers.id),
   leaveDate: text('leave_date').notNull(),
@@ -259,6 +303,8 @@ export const employeeLeaves = sqliteTable('employee_leaves', {
 }, (table) => [
   index('idx_employee_leaves_company_date').on(table.companyId, table.leaveDate),
   index('idx_employee_leaves_employee_date').on(table.employeeId, table.leaveDate),
+  index('idx_employee_leaves_org_employee_date').on(table.organizationId, table.employeeId, table.leaveDate),
+  index('idx_employee_leaves_org_company_date').on(table.organizationId, table.companyId, table.leaveDate),
   uniqueIndex('idx_employee_leaves_active_day').on(table.employeeId, table.leaveDate)
     .where(sql`${table.cancelledAt} IS NULL`),
   uniqueIndex('idx_employee_leaves_request_key').on(table.requestKey),
@@ -268,6 +314,7 @@ export const employeeLeaves = sqliteTable('employee_leaves', {
 
 export const fmsAuditLogs = sqliteTable('fms_audit_logs', {
   id: integer('id').primaryKey({ autoIncrement: true }),
+  organizationId: integer('organization_id').notNull().default(1),
   companyId: integer('company_id').references(() => fmsCompanies.id),
   actorUserId: integer('actor_user_id').notNull().references(() => fmsUsers.id),
   targetType: text('target_type').notNull(),
@@ -282,6 +329,9 @@ export const fmsAuditLogs = sqliteTable('fms_audit_logs', {
   index('idx_fms_audit_logs_actor_created').on(table.actorUserId, table.createdAt),
   index('idx_fms_audit_logs_target_created').on(table.targetType, table.targetId, table.createdAt),
   index('idx_fms_audit_logs_action_created').on(table.action, table.createdAt),
+  index('idx_fms_audit_logs_org_created').on(table.organizationId, table.createdAt),
+  index('idx_fms_audit_logs_org_target_created')
+    .on(table.organizationId, table.targetType, table.targetId, table.createdAt),
   uniqueIndex('idx_fms_audit_logs_request_key').on(table.requestKey),
 ]);
 

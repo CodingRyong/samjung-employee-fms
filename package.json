@@ -11,6 +11,7 @@
     "start": "vinext start",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "test:integration": "npm run build && node --test tests/commercial-phase2-http.test.mjs",
     "test:coverage": "node --experimental-strip-types --test --experimental-test-coverage tests/*.test.ts",
     "db:generate": "drizzle-kit generate"
   },
@@ -32,6 +33,7 @@
     "@vitejs/plugin-rsc": "0.5.26",
     "eslint": "9.39.4",
     "eslint-config-next": "16.2.6",
+    "miniflare": "4.20260515.0",
     "react-server-dom-webpack": "19.2.6",
     "tailwindcss": "4.2.1",
     "typescript": "5.9.3",

@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
+import { requireOrgAdmin } from '@/app/lib/authorization';
 import { isRequestKey, normalizeAdminReason } from '@/app/lib/fms-domain';
 import { validateNewPassword } from '@/app/lib/password-policy';
 import { validateMutationRequest } from '@/app/lib/request-security';
-import { getCurrentAppUser } from '@/app/lib/session';
 import {
   assertOwnerCompanyAccess,
   auditStatement,
@@ -14,11 +14,7 @@ import { createPassword, ensureSimpleDatabase, getSimpleD1 } from '@/db/simple-s
 const loginIdPattern = /^[a-z0-9._-]{3,40}$/;
 
 async function ownerOrResponse() {
-  const user = await getCurrentAppUser();
-  if (!user) return { response: NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 }) };
-  if (user.role !== 'OWNER') return { response: NextResponse.json({ error: 'OWNER 권한이 필요합니다.' }, { status: 403 }) };
-  if (user.mustChangePassword) return { response: NextResponse.json({ error: '비밀번호를 먼저 변경해 주세요.' }, { status: 403 }) };
-  return { user };
+  return requireOrgAdmin();
 }
 
 function requestIssueResponse(request: Request) {
@@ -38,9 +34,16 @@ function safeEmployee(row: Record<string, unknown>) {
   };
 }
 
-async function handledAudit(db: D1Database, actorId: number, requestKey: string, targetId?: number) {
-  const row = await db.prepare(`SELECT actor_user_id, target_id FROM fms_audit_logs WHERE request_key = ?`)
-    .bind(`${requestKey}_audit`).first<{ actor_user_id: number; target_id: number }>();
+async function handledAudit(
+  db: D1Database,
+  organizationId: number,
+  actorId: number,
+  requestKey: string,
+  targetId?: number,
+) {
+  const row = await db.prepare(`SELECT actor_user_id, target_id FROM fms_audit_logs
+    WHERE organization_id = ? AND request_key = ?`)
+    .bind(organizationId, `${requestKey}_audit`).first<{ actor_user_id: number; target_id: number }>();
   if (!row) return false;
   if (Number(row.actor_user_id) !== actorId || (targetId && Number(row.target_id) !== targetId)) {
     throw new Error('AUDIT_REQUEST_KEY_CONFLICT');
@@ -57,10 +60,10 @@ export async function GET() {
     db.prepare(`SELECT u.id, u.name, u.login_id, u.company_id, u.is_active,
       u.must_change_password, c.name AS company_name
       FROM fms_users u JOIN fms_companies c ON c.id = u.company_id
-      JOIN fms_owner_company_access a ON a.company_id = u.company_id AND a.owner_user_id = ?
-      WHERE u.role = 'EMPLOYEE' AND u.deleted_at IS NULL
-      ORDER BY u.is_active DESC, c.id, u.name`).bind(auth.user.id).all<Record<string, unknown>>(),
-    ownerCompanyAccess(auth.user.id),
+        AND c.organization_id = u.organization_id
+      WHERE u.organization_id = ? AND u.role = 'EMPLOYEE' AND u.deleted_at IS NULL
+      ORDER BY u.is_active DESC, c.id, u.name`).bind(auth.user.organizationId).all<Record<string, unknown>>(),
+    ownerCompanyAccess(auth.user, true),
   ]);
   return NextResponse.json({ employees: userRows.results.map(safeEmployee), companies });
 }
@@ -85,7 +88,7 @@ export async function POST(request: Request) {
   }
 
   try {
-    await assertOwnerCompanyAccess(auth.user.id, companyId);
+    await assertOwnerCompanyAccess(auth.user, companyId);
     const db = getSimpleD1();
     const exists = await db.prepare('SELECT id FROM fms_users WHERE login_id = ?').bind(loginId).first();
     if (exists) return NextResponse.json({ error: '이미 사용 중인 로그인 아이디입니다.' }, { status: 409 });
@@ -94,17 +97,18 @@ export async function POST(request: Request) {
     const after = { name, loginId, companyId, isActive: body?.isActive !== false, mustChangePassword: true };
     await db.batch([
       db.prepare(`INSERT INTO fms_users
-        (name, login_id, password_hash, password_salt, company_id, role, is_active,
+        (name, login_id, password_hash, password_salt, organization_id, company_id, role, is_active,
           must_change_password, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 'EMPLOYEE', ?, 1, ?, ?)`)
-        .bind(name, loginId, credentials.hash, credentials.salt, companyId,
+        VALUES (?, ?, ?, ?, ?, ?, 'EMPLOYEE', ?, 1, ?, ?)`)
+        .bind(name, loginId, credentials.hash, credentials.salt, auth.user.organizationId, companyId,
           body?.isActive === false ? 0 : 1, now, now),
       db.prepare(`INSERT INTO fms_audit_logs
-        (company_id, actor_user_id, target_type, target_id, action, request_key,
+        (organization_id, company_id, actor_user_id, target_type, target_id, action, request_key,
           before_json, after_json, reason, created_at)
-        SELECT ?, ?, 'EMPLOYEE_ACCOUNT', u.id, 'EMPLOYEE_CREATE', ?, 'null', ?, '신규 직원 등록', ?
-        FROM fms_users u WHERE u.login_id = ?`)
-        .bind(companyId, auth.user.id, `${body.requestKey}_audit`, JSON.stringify(after), now, loginId),
+        SELECT ?, ?, ?, 'EMPLOYEE_ACCOUNT', u.id, 'EMPLOYEE_CREATE', ?, 'null', ?, '신규 직원 등록', ?
+        FROM fms_users u WHERE u.organization_id = ? AND u.login_id = ?`)
+        .bind(auth.user.organizationId, companyId, auth.user.id, `${body.requestKey}_audit`,
+          JSON.stringify(after), now, auth.user.organizationId, loginId),
     ]);
     const created = await db.prepare('SELECT id FROM fms_users WHERE login_id = ?').bind(loginId)
       .first<{ id: number }>();
@@ -142,15 +146,17 @@ export async function PATCH(request: Request) {
   try {
     await ensureSimpleDatabase();
     const db = getSimpleD1();
-    if (await handledAudit(db, auth.user.id, body.requestKey, id)) return NextResponse.json({ ok: true });
+    if (await handledAudit(db, auth.user.organizationId, auth.user.id, body.requestKey, id)) {
+      return NextResponse.json({ ok: true });
+    }
     const employee = await db.prepare(`SELECT u.id, u.name, u.login_id, u.company_id, u.is_active,
       u.must_change_password, c.name AS company_name
       FROM fms_users u JOIN fms_companies c ON c.id = u.company_id
-      JOIN fms_owner_company_access a ON a.company_id = u.company_id AND a.owner_user_id = ?
-      WHERE u.id = ? AND u.role = 'EMPLOYEE' AND u.deleted_at IS NULL`)
-      .bind(auth.user.id, id).first<Record<string, unknown>>();
+        AND c.organization_id = u.organization_id
+      WHERE u.organization_id = ? AND u.id = ? AND u.role = 'EMPLOYEE' AND u.deleted_at IS NULL`)
+      .bind(auth.user.organizationId, id).first<Record<string, unknown>>();
     if (!employee) return NextResponse.json({ error: '직원을 찾지 못했거나 관리 권한이 없습니다.' }, { status: 404 });
-    await assertOwnerCompanyAccess(auth.user.id, companyId);
+    await assertOwnerCompanyAccess(auth.user, companyId);
     const duplicate = await db.prepare('SELECT id FROM fms_users WHERE login_id = ? AND id != ?')
       .bind(loginId, id).first();
     if (duplicate) return NextResponse.json({ error: '이미 사용 중인 로그인 아이디입니다.' }, { status: 409 });
@@ -161,22 +167,26 @@ export async function PATCH(request: Request) {
     const after = { id, name, loginId, companyId, isActive: Boolean(isActive),
       mustChangePassword: password ? true : before.mustChangePassword, passwordReset: Boolean(password) };
     const stateChanged = before.isActive !== Boolean(isActive);
+    const companyChanged = before.companyId !== companyId;
     const actions = [password ? 'PASSWORD_RESET' : '', stateChanged ? 'ACCOUNT_STATE_CHANGE' : '',
-      'EMPLOYEE_UPDATE'].filter(Boolean).join('+');
+      companyChanged ? 'COMPANY_TRANSFER' : '', 'EMPLOYEE_UPDATE'].filter(Boolean).join('+');
     const statements: D1PreparedStatement[] = [];
     if (password) {
       const credentials = await createPassword(password);
       statements.push(db.prepare(`UPDATE fms_users SET name = ?, login_id = ?, password_hash = ?, password_salt = ?,
         company_id = ?, is_active = ?, must_change_password = 1, updated_at = ?
-        WHERE id = ? AND role = 'EMPLOYEE'`)
-        .bind(name, loginId, credentials.hash, credentials.salt, companyId, isActive, now, id));
+        WHERE organization_id = ? AND id = ? AND role = 'EMPLOYEE'`)
+        .bind(name, loginId, credentials.hash, credentials.salt, companyId, isActive,
+          now, auth.user.organizationId, id));
     } else {
       statements.push(db.prepare(`UPDATE fms_users SET name = ?, login_id = ?, company_id = ?, is_active = ?, updated_at = ?
-        WHERE id = ? AND role = 'EMPLOYEE'`).bind(name, loginId, companyId, isActive, now, id));
+        WHERE organization_id = ? AND id = ? AND role = 'EMPLOYEE'`)
+        .bind(name, loginId, companyId, isActive, now, auth.user.organizationId, id));
     }
     if (password || !isActive) statements.push(db.prepare('DELETE FROM fms_sessions WHERE user_id = ?').bind(id));
     statements.push(auditStatement(db, {
-      companyId, actorUserId: auth.user.id, targetType: 'EMPLOYEE_ACCOUNT', targetId: id,
+      organizationId: auth.user.organizationId, companyId, actorUserId: auth.user.id,
+      targetType: 'EMPLOYEE_ACCOUNT', targetId: id,
       action: actions, requestKey: `${body.requestKey}_audit`, before, after, reason, createdAt: now,
     }));
     await db.batch(statements);
@@ -203,23 +213,26 @@ export async function DELETE(request: Request) {
   try {
     await ensureSimpleDatabase();
     const db = getSimpleD1();
-    if (await handledAudit(db, auth.user.id, body.requestKey, id)) return NextResponse.json({ ok: true });
+    if (await handledAudit(db, auth.user.organizationId, auth.user.id, body.requestKey, id)) {
+      return NextResponse.json({ ok: true });
+    }
     const employee = await db.prepare(`SELECT u.id, u.name, u.login_id, u.company_id, u.is_active,
       u.must_change_password, c.name AS company_name
       FROM fms_users u JOIN fms_companies c ON c.id = u.company_id
-      JOIN fms_owner_company_access a ON a.company_id = u.company_id AND a.owner_user_id = ?
-      WHERE u.id = ? AND u.role = 'EMPLOYEE' AND u.deleted_at IS NULL`)
-      .bind(auth.user.id, id).first<Record<string, unknown>>();
+        AND c.organization_id = u.organization_id
+      WHERE u.organization_id = ? AND u.id = ? AND u.role = 'EMPLOYEE' AND u.deleted_at IS NULL`)
+      .bind(auth.user.organizationId, id).first<Record<string, unknown>>();
     if (!employee) return NextResponse.json({ error: '직원을 찾지 못했거나 관리 권한이 없습니다.' }, { status: 404 });
     const now = new Date().toISOString();
     const before = safeEmployee(employee);
     const after = { ...before, isActive: false, deleted: true, loginId: null };
     await db.batch([
       db.prepare('DELETE FROM fms_sessions WHERE user_id = ?').bind(id),
-      db.prepare('UPDATE fms_users SET is_active = 0, deleted_at = ?, login_id = ?, updated_at = ? WHERE id = ?')
-        .bind(now, `deleted_${id}_${crypto.randomUUID()}`, now, id),
+      db.prepare(`UPDATE fms_users SET is_active = 0, deleted_at = ?, login_id = ?, updated_at = ?
+        WHERE organization_id = ? AND id = ?`)
+        .bind(now, `deleted_${id}_${crypto.randomUUID()}`, now, auth.user.organizationId, id),
       auditStatement(db, {
-        companyId: Number(employee.company_id), actorUserId: auth.user.id,
+        organizationId: auth.user.organizationId, companyId: Number(employee.company_id), actorUserId: auth.user.id,
         targetType: 'EMPLOYEE_ACCOUNT', targetId: id, action: 'EMPLOYEE_DEACTIVATE+ACCOUNT_DELETE',
         requestKey: `${body.requestKey}_audit`, before, after, reason, createdAt: now,
       }),

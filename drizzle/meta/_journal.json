@@ -43,6 +43,13 @@
       "when": 1788144289565,
       "tag": "0005_loud_mentor",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1788147933987,
+      "tag": "0006_freezing_colossus",
+      "breakpoints": true
     }
   ]
 }

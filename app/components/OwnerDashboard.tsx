@@ -23,12 +23,13 @@ type EmployeeRow = {
   lastNote: string | null;
 };
 
-type DashboardData = { employees: EmployeeRow[]; dateLabel: string; refreshedAt: string };
-
-const companies = [
-  { id: 0, name: '전체' }, { id: 1, name: '삼정건설이엔지' },
-  { id: 2, name: '삼정이엔씨건축사사무소' }, { id: 3, name: '삼정이엔엠' },
-];
+type Company = { id: number; code: string; name: string; status: string };
+type DashboardData = {
+  employees: EmployeeRow[];
+  companies: Company[];
+  dateLabel: string;
+  refreshedAt: string;
+};
 const statusCodes: OwnerStatusCode[] = ['WORKING', 'OUTSIDE', 'OFF_WORK', 'LEAVE', 'UNREGISTERED'];
 
 function statusClass(code: OwnerStatusCode) {
@@ -37,6 +38,7 @@ function statusClass(code: OwnerStatusCode) {
 
 export function OwnerDashboard() {
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
+  const [companies, setCompanies] = useState<Company[]>([]);
   const [refreshedAt, setRefreshedAt] = useState('');
   const [company, setCompany] = useState(0);
   const [statusFilter, setStatusFilter] = useState<OwnerStatusCode | 'ALL'>('ALL');
@@ -67,7 +69,9 @@ export function OwnerDashboard() {
       return null;
     }
     const data = await response.json().catch(() => ({})) as Partial<DashboardData> & { error?: string };
-    if (!response.ok || !data.employees) throw new Error(data.error ?? '직원 현황을 불러오지 못했습니다.');
+    if (!response.ok || !data.employees || !data.companies) {
+      throw new Error(data.error ?? '직원 현황을 불러오지 못했습니다.');
+    }
     return data as DashboardData;
   }, []);
 
@@ -75,6 +79,7 @@ export function OwnerDashboard() {
     const changedIds = getChangedEmployeeIds(employeesSnapshotRef.current, data.employees);
     employeesSnapshotRef.current = data.employees;
     setEmployees(data.employees);
+    setCompanies(data.companies);
     setRefreshedAt(data.refreshedAt);
     setSelected((current) => current ? data.employees.find((item) => item.id === current.id) ?? null : null);
     setLoadError('');
@@ -184,7 +189,7 @@ export function OwnerDashboard() {
     <main className="owner-page dashboard-page">
       {loadError && <div className="load-error" role="alert"><span>{loadError}</span><button onClick={() => void load()} type="button">다시 시도</button></div>}
       <section className="dashboard-toolbar" aria-label="회사 선택 및 새로고침 상태">
-        <div className="company-filters dashboard-company-filters" aria-label="회사 필터">{companies.map((item) => <button aria-pressed={company === item.id} className={company === item.id ? 'active' : ''} key={item.id} onClick={() => { setCompany(item.id); setStatusFilter('ALL'); }} type="button">{item.name}</button>)}</div>
+        <div className="company-filters dashboard-company-filters" aria-label="회사 필터"><button aria-pressed={company === 0} className={company === 0 ? 'active' : ''} onClick={() => { setCompany(0); setStatusFilter('ALL'); }} type="button">전체</button>{companies.map((item) => <button aria-pressed={company === item.id} className={company === item.id ? 'active' : ''} key={item.id} onClick={() => { setCompany(item.id); setStatusFilter('ALL'); }} type="button">{item.name}</button>)}</div>
         <div className="refresh-note"><span className="connection-status"><i />정상</span><span>30초 자동 새로고침</span><strong>{refreshedAt || '--:--'}</strong><button onClick={() => void load()} type="button">지금 새로고침</button></div>
       </section>
       <section className="status-overview" aria-label="직원 상태 원형 그래프">

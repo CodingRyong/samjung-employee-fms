@@ -77,22 +77,29 @@ export function operationErrorResponse(error: unknown) {
   return { status: 500, error: '처리 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.' };
 }
 
-async function readStatusContext(db: D1Database, employeeId: number, statusDate: string): Promise<StatusContext> {
+async function readStatusContext(
+  db: D1Database,
+  organizationId: number,
+  employeeId: number,
+  statusDate: string,
+): Promise<StatusContext> {
   const [events, leave] = await Promise.all([
     db.prepare(`SELECT e.id, e.event_type, e.occurred_at, e.source, e.note,
       e.site_name, e.expected_end_time, actor.name AS actor_name
       FROM employee_status_events e
       JOIN fms_users actor ON actor.id = e.performed_by_user_id
-      WHERE e.employee_id = ? AND e.status_date = ?
+        AND (actor.organization_id = e.organization_id OR actor.role = 'PLATFORM_ADMIN')
+      WHERE e.organization_id = ? AND e.employee_id = ? AND e.status_date = ?
       ORDER BY e.occurred_at ASC, e.id ASC`)
-      .bind(employeeId, statusDate).all<EventRow>(),
+      .bind(organizationId, employeeId, statusDate).all<EventRow>(),
     db.prepare(`SELECT l.id, l.created_at, l.updated_at, l.source, l.memo,
       actor.name AS actor_name
       FROM employee_leaves l
       JOIN fms_users actor ON actor.id = COALESCE(l.updated_by_user_id, l.created_by_user_id)
-      WHERE l.employee_id = ? AND l.leave_date = ? AND l.leave_type = 'FULL_DAY'
+        AND (actor.organization_id = l.organization_id OR actor.role = 'PLATFORM_ADMIN')
+      WHERE l.organization_id = ? AND l.employee_id = ? AND l.leave_date = ? AND l.leave_type = 'FULL_DAY'
         AND l.cancelled_at IS NULL
-      ORDER BY l.id DESC LIMIT 1`).bind(employeeId, statusDate).first<LeaveRow>(),
+      ORDER BY l.id DESC LIMIT 1`).bind(organizationId, employeeId, statusDate).first<LeaveRow>(),
   ]);
   const eventRows = events.results;
   const lastEvent = eventRows.at(-1) ?? null;
@@ -152,7 +159,7 @@ function serializeToday(user: AppUser, statusDate: string, context: StatusContex
 
 export async function getEmployeeToday(user: AppUser, statusDate = koreanDate()) {
   await ensureSimpleDatabase();
-  const context = await readStatusContext(getSimpleD1(), user.id, statusDate);
+  const context = await readStatusContext(getSimpleD1(), user.organizationId, user.id, statusDate);
   return serializeToday(user, statusDate, context);
 }
 
@@ -175,17 +182,20 @@ function outsideInput(input: EmployeeActionInput) {
 
 async function employeeRequestAlreadyHandled(
   db: D1Database,
+  organizationId: number,
   userId: number,
   input: EmployeeActionInput,
 ) {
-  const event = await db.prepare('SELECT employee_id, event_type FROM employee_status_events WHERE request_key = ?')
-    .bind(input.requestKey).first<{ employee_id: number; event_type: string }>();
+  const event = await db.prepare(`SELECT employee_id, event_type FROM employee_status_events
+    WHERE organization_id = ? AND request_key = ?`)
+    .bind(organizationId, input.requestKey).first<{ employee_id: number; event_type: string }>();
   if (event) {
     if (Number(event.employee_id) === userId && event.event_type === input.action) return true;
     throw new OperationError('요청 식별자가 이미 사용되었습니다.', 409);
   }
-  const leave = await db.prepare('SELECT employee_id FROM employee_leaves WHERE request_key = ?')
-    .bind(input.requestKey).first<{ employee_id: number }>();
+  const leave = await db.prepare(`SELECT employee_id FROM employee_leaves
+    WHERE organization_id = ? AND request_key = ?`)
+    .bind(organizationId, input.requestKey).first<{ employee_id: number }>();
   if (!leave) return false;
   if (Number(leave.employee_id) === userId && input.action === 'LEAVE_FULL_DAY') return true;
   throw new OperationError('요청 식별자가 이미 사용되었습니다.', 409);
@@ -197,9 +207,9 @@ export async function applyEmployeeAction(user: AppUser, input: EmployeeActionIn
   const eventTime = new Date();
   const statusDate = koreanDate(eventTime);
   const now = eventTime.toISOString();
-  if (await employeeRequestAlreadyHandled(db, user.id, input)) return getEmployeeToday(user, statusDate);
+  if (await employeeRequestAlreadyHandled(db, user.organizationId, user.id, input)) return getEmployeeToday(user, statusDate);
 
-  const context = await readStatusContext(db, user.id, statusDate);
+  const context = await readStatusContext(db, user.organizationId, user.id, statusDate);
 
   if (input.action === 'LEAVE_FULL_DAY') {
     if (context.displayStatus === 'LEAVE') throw new OperationError('오늘 휴가가 이미 등록되어 있습니다.', 409);
@@ -209,19 +219,21 @@ export async function applyEmployeeAction(user: AppUser, input: EmployeeActionIn
     try {
       await db.batch([
         db.prepare(`INSERT INTO employee_leaves
-          (company_id, employee_id, leave_date, leave_type, source, created_by_user_id,
+          (organization_id, company_id, employee_id, leave_date, leave_type, source, created_by_user_id,
             created_at, updated_by_user_id, updated_at, memo, request_key)
-          VALUES (?, ?, ?, 'FULL_DAY', 'EMPLOYEE', ?, ?, ?, ?, '', ?)`)
-          .bind(user.companyId, user.id, statusDate, user.id, now, user.id, now, input.requestKey),
+          VALUES (?, ?, ?, ?, 'FULL_DAY', 'EMPLOYEE', ?, ?, ?, ?, '', ?)`)
+          .bind(user.organizationId, user.companyId, user.id, statusDate,
+            user.id, now, user.id, now, input.requestKey),
         db.prepare(`INSERT INTO daily_statuses
-          (user_id, status_date, status, site_name, expected_end_time, updated_at)
-          VALUES (?, ?, 'LEAVE', NULL, NULL, ?)
+          (organization_id, user_id, status_date, status, site_name, expected_end_time, updated_at)
+          VALUES (?, ?, ?, 'LEAVE', NULL, NULL, ?)
           ON CONFLICT(user_id, status_date) DO UPDATE SET status = 'LEAVE', site_name = NULL,
-            expected_end_time = NULL, updated_at = excluded.updated_at`)
-          .bind(user.id, statusDate, now),
+            expected_end_time = NULL, updated_at = excluded.updated_at,
+            organization_id = excluded.organization_id`)
+          .bind(user.organizationId, user.id, statusDate, now),
       ]);
     } catch (error) {
-      if (await employeeRequestAlreadyHandled(db, user.id, input)) return getEmployeeToday(user, statusDate);
+      if (await employeeRequestAlreadyHandled(db, user.organizationId, user.id, input)) return getEmployeeToday(user, statusDate);
       throw error;
     }
     return getEmployeeToday(user, statusDate);
@@ -234,38 +246,41 @@ export async function applyEmployeeAction(user: AppUser, input: EmployeeActionIn
   try {
     await db.batch([
       db.prepare(`INSERT INTO employee_status_events
-        (company_id, employee_id, event_type, status_date, occurred_at, created_at,
+        (organization_id, company_id, employee_id, event_type, status_date, occurred_at, created_at,
           performed_by_user_id, source, note, site_name, expected_end_time, request_key)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'EMPLOYEE', '', ?, ?, ?)`)
-        .bind(user.companyId, user.id, input.action, statusDate, now, now, user.id,
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'EMPLOYEE', '', ?, ?, ?)`)
+        .bind(user.organizationId, user.companyId, user.id, input.action, statusDate, now, now, user.id,
           outside.siteName, outside.expectedEndTime, input.requestKey),
       db.prepare(`INSERT INTO daily_statuses
-        (user_id, status_date, status, site_name, expected_end_time, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        (organization_id, user_id, status_date, status, site_name, expected_end_time, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id, status_date) DO UPDATE SET status = excluded.status,
           site_name = excluded.site_name, expected_end_time = excluded.expected_end_time,
-          updated_at = excluded.updated_at`)
-        .bind(user.id, statusDate, nextStatus, outside.siteName, outside.expectedEndTime, now),
+          updated_at = excluded.updated_at, organization_id = excluded.organization_id`)
+        .bind(user.organizationId, user.id, statusDate, nextStatus, outside.siteName, outside.expectedEndTime, now),
     ]);
   } catch (error) {
-    if (await employeeRequestAlreadyHandled(db, user.id, input)) return getEmployeeToday(user, statusDate);
+    if (await employeeRequestAlreadyHandled(db, user.organizationId, user.id, input)) return getEmployeeToday(user, statusDate);
     throw error;
   }
   return getEmployeeToday(user, statusDate);
 }
 
-export async function ownerCompanyAccess(ownerUserId: number) {
+export async function ownerCompanyAccess(owner: AppUser, includeInactive = false) {
   await ensureSimpleDatabase();
-  const rows = await getSimpleD1().prepare(`SELECT c.id, c.code, c.name
-    FROM fms_owner_company_access a JOIN fms_companies c ON c.id = a.company_id
-    WHERE a.owner_user_id = ? ORDER BY c.id`).bind(ownerUserId).all<Record<string, unknown>>();
-  return rows.results.map((row) => ({ id: Number(row.id), code: String(row.code), name: String(row.name) }));
+  const rows = await getSimpleD1().prepare(`SELECT c.id, c.code, c.name, c.status
+    FROM fms_companies c WHERE c.organization_id = ? AND (? = 1 OR c.status = 'ACTIVE')
+    ORDER BY c.name, c.id`).bind(owner.organizationId, includeInactive ? 1 : 0).all<Record<string, unknown>>();
+  return rows.results.map((row) => ({
+    id: Number(row.id), code: String(row.code), name: String(row.name), status: String(row.status),
+  }));
 }
 
-export async function assertOwnerCompanyAccess(ownerUserId: number, companyId: number) {
+export async function assertOwnerCompanyAccess(owner: AppUser, companyId: number, includeInactive = false) {
   await ensureSimpleDatabase();
-  const access = await getSimpleD1().prepare(`SELECT 1 AS allowed FROM fms_owner_company_access
-    WHERE owner_user_id = ? AND company_id = ?`).bind(ownerUserId, companyId).first();
+  const access = await getSimpleD1().prepare(`SELECT 1 AS allowed FROM fms_companies
+    WHERE id = ? AND organization_id = ? AND (? = 1 OR status = 'ACTIVE')`)
+    .bind(companyId, owner.organizationId, includeInactive ? 1 : 0).first();
   if (!access) throw new OperationError('해당 회사에 대한 관리 권한이 없습니다.', 403);
 }
 
@@ -286,24 +301,27 @@ export async function listOwnerDashboard(owner: AppUser, statusDate = koreanDate
   const [employees, events, leaves, companies] = await Promise.all([
     db.prepare(`SELECT u.id, u.name, u.login_id, u.company_id, c.name AS company_name
       FROM fms_users u JOIN fms_companies c ON c.id = u.company_id
-      JOIN fms_owner_company_access a ON a.company_id = u.company_id AND a.owner_user_id = ?
-      WHERE u.role = 'EMPLOYEE' AND u.is_active = 1 AND u.deleted_at IS NULL
-      ORDER BY c.id, u.name`).bind(owner.id).all<DashboardEmployeeRow>(),
+        AND c.organization_id = u.organization_id
+      WHERE u.organization_id = ? AND u.role = 'EMPLOYEE' AND u.is_active = 1
+        AND u.deleted_at IS NULL AND c.status = 'ACTIVE'
+      ORDER BY c.name, u.name`).bind(owner.organizationId).all<DashboardEmployeeRow>(),
     db.prepare(`SELECT e.employee_id, e.id, e.event_type, e.occurred_at, e.source, e.note,
       e.site_name, e.expected_end_time, actor.name AS actor_name
       FROM employee_status_events e
-      JOIN fms_owner_company_access a ON a.company_id = e.company_id AND a.owner_user_id = ?
       JOIN fms_users actor ON actor.id = e.performed_by_user_id
-      WHERE e.status_date = ? ORDER BY e.employee_id, e.occurred_at ASC, e.id ASC`)
-      .bind(owner.id, statusDate).all<DashboardEventRow>(),
+        AND (actor.organization_id = e.organization_id OR actor.role = 'PLATFORM_ADMIN')
+      WHERE e.organization_id = ? AND e.status_date = ?
+      ORDER BY e.employee_id, e.occurred_at ASC, e.id ASC`)
+      .bind(owner.organizationId, statusDate).all<DashboardEventRow>(),
     db.prepare(`SELECT l.employee_id, l.id, l.created_at, l.updated_at, l.source, l.memo,
       actor.name AS actor_name
       FROM employee_leaves l
-      JOIN fms_owner_company_access a ON a.company_id = l.company_id AND a.owner_user_id = ?
       JOIN fms_users actor ON actor.id = COALESCE(l.updated_by_user_id, l.created_by_user_id)
-      WHERE l.leave_date = ? AND l.leave_type = 'FULL_DAY' AND l.cancelled_at IS NULL`)
-      .bind(owner.id, statusDate).all<DashboardLeaveRow>(),
-    ownerCompanyAccess(owner.id),
+        AND (actor.organization_id = l.organization_id OR actor.role = 'PLATFORM_ADMIN')
+      WHERE l.organization_id = ? AND l.leave_date = ? AND l.leave_type = 'FULL_DAY'
+        AND l.cancelled_at IS NULL`)
+      .bind(owner.organizationId, statusDate).all<DashboardLeaveRow>(),
+    ownerCompanyAccess(owner),
   ]);
 
   const latestEvents = new Map<number, DashboardEventRow>();
@@ -315,6 +333,12 @@ export async function listOwnerDashboard(owner: AppUser, statusDate = koreanDate
     dateLabel: koreanDateLabel(),
     serverTime: currentTime,
     refreshedAt: currentTime,
+    organization: {
+      id: owner.organizationId,
+      name: owner.organizationName,
+      slug: owner.organizationSlug,
+      timezone: owner.organizationTimezone,
+    },
     companies,
     employees: employees.results.map((employee) => {
       const event = latestEvents.get(Number(employee.id)) ?? null;
@@ -353,6 +377,7 @@ type AdminStatusInput = {
 };
 
 export type AuditInput = {
+  organizationId: number;
   companyId: number | null;
   actorUserId: number;
   targetType: string;
@@ -367,16 +392,17 @@ export type AuditInput = {
 
 export function auditStatement(db: D1Database, input: AuditInput) {
   return db.prepare(`INSERT INTO fms_audit_logs
-    (company_id, actor_user_id, target_type, target_id, action, request_key,
+    (organization_id, company_id, actor_user_id, target_type, target_id, action, request_key,
       before_json, after_json, reason, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(input.companyId, input.actorUserId, input.targetType, input.targetId, input.action,
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(input.organizationId, input.companyId, input.actorUserId, input.targetType, input.targetId, input.action,
       input.requestKey, JSON.stringify(input.before ?? null), JSON.stringify(input.after ?? null),
       input.reason, input.createdAt);
 }
 
 async function adminRequestAlreadyHandled(
   db: D1Database,
+  organizationId: number,
   ownerId: number,
   employeeId: number,
   status: OwnerStatusCode,
@@ -384,8 +410,8 @@ async function adminRequestAlreadyHandled(
 ) {
   const auditKey = status === 'LEAVE' ? `${requestKey}_audit_leave` : `${requestKey}_audit_status`;
   const row = await db.prepare(`SELECT id, target_id, after_json FROM fms_audit_logs
-    WHERE actor_user_id = ? AND request_key = ? LIMIT 1`)
-    .bind(ownerId, auditKey).first<{ id: number; target_id: number; after_json: string }>();
+    WHERE organization_id = ? AND actor_user_id = ? AND request_key = ? LIMIT 1`)
+    .bind(organizationId, ownerId, auditKey).first<{ id: number; target_id: number; after_json: string }>();
   if (!row) return false;
   let recordedStatus: unknown;
   try {
@@ -404,18 +430,21 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
   const db = getSimpleD1();
   const target = await db.prepare(`SELECT u.id, u.name, u.company_id, c.name AS company_name
     FROM fms_users u JOIN fms_companies c ON c.id = u.company_id
-    JOIN fms_owner_company_access a ON a.company_id = u.company_id AND a.owner_user_id = ?
-    WHERE u.id = ? AND u.role = 'EMPLOYEE' AND u.deleted_at IS NULL`)
-    .bind(owner.id, input.employeeId).first<Record<string, unknown>>();
+      AND c.organization_id = u.organization_id
+    WHERE u.organization_id = ? AND u.id = ? AND u.role = 'EMPLOYEE'
+      AND u.deleted_at IS NULL`)
+    .bind(owner.organizationId, input.employeeId).first<Record<string, unknown>>();
   if (!target) throw new OperationError('직원을 찾지 못했거나 관리 권한이 없습니다.', 404);
-  if (await adminRequestAlreadyHandled(db, owner.id, input.employeeId, input.status, input.requestKey)) {
+  if (await adminRequestAlreadyHandled(
+    db, owner.organizationId, owner.id, input.employeeId, input.status, input.requestKey,
+  )) {
     const dashboard = await listOwnerDashboard(owner);
     return dashboard.employees.find((employee) => employee.id === input.employeeId) ?? null;
   }
 
   const correctionTime = new Date();
   const statusDate = koreanDate(correctionTime);
-  const context = await readStatusContext(db, input.employeeId, statusDate);
+  const context = await readStatusContext(db, owner.organizationId, input.employeeId, statusDate);
   const now = correctionTime.toISOString();
   const outside = input.status === 'OUTSIDE'
     ? outsideInput({ action: 'OUTSIDE_START', siteName: input.siteName,
@@ -441,31 +470,35 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
 
   if (input.status === 'LEAVE') {
     statements.push(auditStatement(db, {
-      companyId: Number(target.company_id), actorUserId: owner.id, targetType: 'EMPLOYEE_LEAVE',
+      organizationId: owner.organizationId, companyId: Number(target.company_id),
+      actorUserId: owner.id, targetType: 'EMPLOYEE_LEAVE',
       targetId: input.employeeId, action: context.leave ? 'LEAVE_UPDATE' : 'LEAVE_REGISTER',
       requestKey: `${input.requestKey}_audit_leave`, before, after, reason: input.reason, createdAt: now,
     }));
     if (context.leave) {
       statements.push(db.prepare(`UPDATE employee_leaves SET updated_by_user_id = ?, updated_at = ?, memo = ?
-        WHERE id = ? AND cancelled_at IS NULL`).bind(owner.id, now, input.reason, context.leave.id));
+        WHERE organization_id = ? AND id = ? AND cancelled_at IS NULL`)
+        .bind(owner.id, now, input.reason, owner.organizationId, context.leave.id));
     } else {
       statements.push(db.prepare(`INSERT INTO employee_leaves
-        (company_id, employee_id, leave_date, leave_type, source, created_by_user_id,
+        (organization_id, company_id, employee_id, leave_date, leave_type, source, created_by_user_id,
           created_at, updated_by_user_id, updated_at, memo, request_key)
-        VALUES (?, ?, ?, 'FULL_DAY', 'ADMIN', ?, ?, ?, ?, ?, ?)`)
-        .bind(Number(target.company_id), input.employeeId, statusDate, owner.id, now,
+        VALUES (?, ?, ?, ?, 'FULL_DAY', 'ADMIN', ?, ?, ?, ?, ?, ?)`)
+        .bind(owner.organizationId, Number(target.company_id), input.employeeId, statusDate, owner.id, now,
           owner.id, now, input.reason, `${input.requestKey}_leave`));
     }
     statements.push(db.prepare(`INSERT INTO daily_statuses
-      (user_id, status_date, status, site_name, expected_end_time, updated_at)
-      VALUES (?, ?, 'LEAVE', NULL, NULL, ?)
+      (organization_id, user_id, status_date, status, site_name, expected_end_time, updated_at)
+      VALUES (?, ?, ?, 'LEAVE', NULL, NULL, ?)
       ON CONFLICT(user_id, status_date) DO UPDATE SET status = 'LEAVE', site_name = NULL,
-        expected_end_time = NULL, updated_at = excluded.updated_at`)
-      .bind(input.employeeId, statusDate, now));
+        expected_end_time = NULL, updated_at = excluded.updated_at,
+        organization_id = excluded.organization_id`)
+      .bind(owner.organizationId, input.employeeId, statusDate, now));
   } else {
     if (context.leave) {
       statements.push(auditStatement(db, {
-        companyId: Number(target.company_id), actorUserId: owner.id, targetType: 'EMPLOYEE_LEAVE',
+        organizationId: owner.organizationId, companyId: Number(target.company_id),
+        actorUserId: owner.id, targetType: 'EMPLOYEE_LEAVE',
         targetId: input.employeeId, action: 'LEAVE_CANCEL',
         requestKey: `${input.requestKey}_audit_leave_cancel`, before,
         after: { leaveCancelled: true, statusDate, leaveId: context.leave.id,
@@ -474,27 +507,30 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
       }));
       statements.push(db.prepare(`UPDATE employee_leaves SET cancelled_at = ?, cancellation_reason = ?,
         cancelled_by_user_id = ?, updated_by_user_id = ?, updated_at = ?
-        WHERE id = ? AND cancelled_at IS NULL`)
-        .bind(now, input.reason, owner.id, owner.id, now, context.leave.id));
+        WHERE organization_id = ? AND id = ? AND cancelled_at IS NULL`)
+        .bind(now, input.reason, owner.id, owner.id, now, owner.organizationId, context.leave.id));
     }
     const eventType = eventForAdminStatus(input.status);
     statements.push(db.prepare(`INSERT INTO employee_status_events
-      (company_id, employee_id, event_type, status_date, occurred_at, created_at,
+      (organization_id, company_id, employee_id, event_type, status_date, occurred_at, created_at,
         performed_by_user_id, source, note, site_name, expected_end_time,
         correction_of_event_id, request_key)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'ADMIN', ?, ?, ?, ?, ?)`)
-      .bind(Number(target.company_id), input.employeeId, eventType, statusDate, now, now,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ADMIN', ?, ?, ?, ?, ?)`)
+      .bind(owner.organizationId, Number(target.company_id), input.employeeId,
+        eventType, statusDate, now, now,
         owner.id, input.reason, outside.siteName, outside.expectedEndTime,
         context.lastEvent?.id ?? null, `${input.requestKey}_event`));
     statements.push(db.prepare(`INSERT INTO daily_statuses
-      (user_id, status_date, status, site_name, expected_end_time, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      (organization_id, user_id, status_date, status, site_name, expected_end_time, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id, status_date) DO UPDATE SET status = excluded.status,
         site_name = excluded.site_name, expected_end_time = excluded.expected_end_time,
-        updated_at = excluded.updated_at`)
-      .bind(input.employeeId, statusDate, input.status, outside.siteName, outside.expectedEndTime, now));
+        updated_at = excluded.updated_at, organization_id = excluded.organization_id`)
+      .bind(owner.organizationId, input.employeeId, statusDate,
+        input.status, outside.siteName, outside.expectedEndTime, now));
     statements.push(auditStatement(db, {
-      companyId: Number(target.company_id), actorUserId: owner.id, targetType: 'EMPLOYEE_STATUS',
+      organizationId: owner.organizationId, companyId: Number(target.company_id),
+      actorUserId: owner.id, targetType: 'EMPLOYEE_STATUS',
       targetId: input.employeeId, action: 'EMPLOYEE_STATUS_CORRECT',
       requestKey: `${input.requestKey}_audit_status`, before, after, reason: input.reason, createdAt: now,
     }));
@@ -503,7 +539,9 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
   try {
     await db.batch(statements);
   } catch (error) {
-    if (!(await adminRequestAlreadyHandled(db, owner.id, input.employeeId, input.status, input.requestKey))) throw error;
+    if (!(await adminRequestAlreadyHandled(
+      db, owner.organizationId, owner.id, input.employeeId, input.status, input.requestKey,
+    ))) throw error;
   }
   const dashboard = await listOwnerDashboard(owner, statusDate);
   return dashboard.employees.find((employee) => employee.id === input.employeeId) ?? null;
@@ -523,8 +561,8 @@ export type OwnerHistoryFilters = {
 export async function listOwnerHistory(owner: AppUser, filters: OwnerHistoryFilters = {}) {
   await ensureSimpleDatabase();
   const db = getSimpleD1();
-  const conditions = ['access.owner_user_id = ?'];
-  const params: unknown[] = [owner.id];
+  const conditions = ['h.organization_id = ?'];
+  const params: unknown[] = [owner.organizationId];
   if (filters.date && /^\d{4}-\d{2}-\d{2}$/.test(filters.date)) {
     conditions.push('h.status_date = ?');
     params.push(filters.date);
@@ -535,39 +573,45 @@ export async function listOwnerHistory(owner: AppUser, filters: OwnerHistoryFilt
     params.push(`%${employee}%`);
   }
   if (Number.isInteger(filters.companyId)) {
-    conditions.push('h.company_id = ?');
+    conditions.push(`h.company_id = ? AND EXISTS (
+      SELECT 1 FROM fms_companies scoped_company
+      WHERE scoped_company.id = h.company_id AND scoped_company.organization_id = ?
+    )`);
     params.push(filters.companyId);
+    params.push(owner.organizationId);
   }
   if (filters.eventType && (HISTORY_EVENT_TYPES as readonly string[]).includes(filters.eventType)) {
     conditions.push('h.event_type = ?');
     params.push(filters.eventType);
   }
   const rows = await db.prepare(`WITH history_items AS (
-      SELECT 'event-' || e.id AS item_key, e.company_id, e.employee_id, e.status_date,
+      SELECT 'event-' || e.id AS item_key, e.organization_id, e.company_id, e.employee_id, e.status_date,
         e.event_type, e.occurred_at, e.source, e.note, e.site_name, e.expected_end_time,
         e.performed_by_user_id AS actor_user_id
-      FROM employee_status_events e
+      FROM employee_status_events e WHERE e.organization_id = ?
       UNION ALL
-      SELECT 'leave-set-' || l.id, l.company_id, l.employee_id, l.leave_date,
+      SELECT 'leave-set-' || l.id, l.organization_id, l.company_id, l.employee_id, l.leave_date,
         'LEAVE_SET', l.created_at, l.source, l.memo, NULL, NULL, l.created_by_user_id
-      FROM employee_leaves l
+      FROM employee_leaves l WHERE l.organization_id = ?
       UNION ALL
-      SELECT 'leave-cancel-' || l.id, l.company_id, l.employee_id, l.leave_date,
+      SELECT 'leave-cancel-' || l.id, l.organization_id, l.company_id, l.employee_id, l.leave_date,
         'LEAVE_CANCEL', l.updated_at, 'ADMIN', COALESCE(l.cancellation_reason, ''), NULL, NULL,
         COALESCE(l.updated_by_user_id, l.created_by_user_id)
-      FROM employee_leaves l WHERE l.cancelled_at IS NOT NULL
+      FROM employee_leaves l WHERE l.organization_id = ? AND l.cancelled_at IS NOT NULL
     )
     SELECT h.*, target.name AS employee_name, company.name AS company_name, actor.name AS actor_name
     FROM history_items h
-    JOIN fms_owner_company_access access ON access.company_id = h.company_id
-    JOIN fms_users target ON target.id = h.employee_id
-    JOIN fms_companies company ON company.id = h.company_id
+    JOIN fms_users target ON target.id = h.employee_id AND target.organization_id = h.organization_id
+    JOIN fms_companies company ON company.id = h.company_id AND company.organization_id = h.organization_id
     JOIN fms_users actor ON actor.id = h.actor_user_id
+      AND (actor.organization_id = h.organization_id OR actor.role = 'PLATFORM_ADMIN')
     WHERE ${conditions.join(' AND ')}
     ORDER BY h.occurred_at DESC, h.item_key DESC LIMIT 300`)
-    .bind(...params).all<Record<string, unknown>>();
+    .bind(owner.organizationId, owner.organizationId, owner.organizationId, ...params)
+    .all<Record<string, unknown>>();
 
   return {
+    companies: await ownerCompanyAccess(owner),
     items: rows.results.map((row) => {
       const eventType = String(row.event_type);
       const resultStatus = eventType === 'LEAVE_SET' ? 'LEAVE'

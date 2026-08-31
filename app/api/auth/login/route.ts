@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { validateMutationRequest } from '@/app/lib/request-security';
-import { appSessionCookieOptions, createAppSession, SESSION_COOKIE } from '@/app/lib/session';
+import { appSessionCookieOptions, createAppSession, homeForRole, SESSION_COOKIE } from '@/app/lib/session';
 import {
   clearLoginFailures, delayFailedLogin, isLoginBlocked, recordLoginFailure,
 } from '@/db/login-throttle';
@@ -42,9 +42,7 @@ export async function POST(request: Request) {
   await clearLoginFailures(loginId, request);
   const user = userFromRow(row);
   const session = await createAppSession(user.id);
-  const redirectTo = user.mustChangePassword
-    ? '/change-password'
-    : user.role === 'OWNER' ? '/owner' : '/today';
+  const redirectTo = user.mustChangePassword ? '/change-password' : homeForRole(user.role);
   const response = NextResponse.json({ redirectTo });
   response.cookies.set(SESSION_COOKIE, session.token, appSessionCookieOptions(session.expires));
   return response;

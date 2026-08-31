@@ -9,13 +9,15 @@ const runtimeSource = readFileSync(new URL('../db/simple-service.ts', import.met
 const runtimeTriggerSql = [...runtimeSource.matchAll(
   /db\.prepare\(`(CREATE TRIGGER IF NOT EXISTS[\s\S]*?)`\),/g,
 )].map((match) => match[1]);
+const phase1TriggerSql = runtimeTriggerSql.slice(0, 13);
 
 function applyMigration(db: DatabaseSync) {
   for (const statement of migration.split(/\s*--> statement-breakpoint\s*/)) {
     if (statement.trim()) db.exec(statement);
   }
-  assert.equal(runtimeTriggerSql.length, 13);
-  for (const statement of runtimeTriggerSql) db.exec(statement);
+  assert.ok(runtimeTriggerSql.length >= 13);
+  assert.equal(phase1TriggerSql.length, 13);
+  for (const statement of phase1TriggerSql) db.exec(statement);
 }
 
 function setupLegacyDatabase() {

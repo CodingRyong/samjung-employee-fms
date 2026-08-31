@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { validateNewPassword } from '@/app/lib/password-policy';
 import { validateMutationRequest } from '@/app/lib/request-security';
 import {
-  appSessionCookieOptions, getCurrentAppUser, replaceAppSessions, SESSION_COOKIE,
+  appSessionCookieOptions, getCurrentAppUser, homeForRole, replaceAppSessions, SESSION_COOKIE,
 } from '@/app/lib/session';
 import {
   createPassword, ensureSimpleDatabase, getSimpleD1, verifyPassword,
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
     SET password_hash = ?, password_salt = ?, must_change_password = 0, updated_at = ? WHERE id = ?`)
     .bind(credentials.hash, credentials.salt, new Date().toISOString(), user.id).run();
   const session = await replaceAppSessions(user.id);
-  const redirectTo = user.role === 'OWNER' ? '/owner' : '/today';
+  const redirectTo = homeForRole(user.role);
   const response = NextResponse.json({ redirectTo });
   response.cookies.set(SESSION_COOKIE, session.token, appSessionCookieOptions(session.expires));
   return response;

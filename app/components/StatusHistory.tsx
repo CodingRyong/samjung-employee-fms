@@ -19,11 +19,8 @@ type HistoryRow = {
   note: string | null;
   isAdminCorrection: boolean;
 };
-
-const companies = [
-  { id: 0, name: '전체' }, { id: 1, name: '삼정건설이엔지' },
-  { id: 2, name: '삼정이엔씨건축사사무소' }, { id: 3, name: '삼정이엔엠' },
-];
+type Company = { id: number; code: string; name: string; status: string };
+type HistoryData = { items: HistoryRow[]; companies: Company[] };
 
 const eventTypes = [
   { value: '', label: '전체 이벤트' },
@@ -48,6 +45,7 @@ function sourceLabel(source: string) {
 
 export function StatusHistory() {
   const [history, setHistory] = useState<HistoryRow[]>([]);
+  const [companies, setCompanies] = useState<Company[]>([]);
   const [company, setCompany] = useState(0);
   const [search, setSearch] = useState('');
   const [date, setDate] = useState('');
@@ -68,9 +66,9 @@ export function StatusHistory() {
       window.location.assign('/');
       return null;
     }
-    const data = await response.json().catch(() => ({})) as { items?: HistoryRow[]; error?: string };
-    if (!response.ok || !data.items) throw new Error(data.error ?? '상태 기록을 불러오지 못했습니다.');
-    return data.items;
+    const data = await response.json().catch(() => ({})) as Partial<HistoryData> & { error?: string };
+    if (!response.ok || !data.items || !data.companies) throw new Error(data.error ?? '상태 기록을 불러오지 못했습니다.');
+    return data as HistoryData;
   }, [company, date, eventType, search]);
 
   const load = useCallback(async (signal?: AbortSignal) => {
@@ -80,7 +78,8 @@ export function StatusHistory() {
     try {
       const data = await requestHistory(signal);
       if (data && requestVersion === requestVersionRef.current) {
-        setHistory(data);
+        setHistory(data.items);
+        setCompanies(data.companies);
         setHasLoaded(true);
       }
     } catch (requestError) {
@@ -104,7 +103,7 @@ export function StatusHistory() {
     <main className="owner-page">
       <header className="owner-page-head compact"><div><span>상태기록</span><h1>직원 상태 변경 기록</h1><p>직원 이벤트와 관리자 수정 이력을 한곳에서 확인합니다.</p></div></header>
       <section className="history-filters" aria-label="상태 기록 필터">
-        <div className="company-filters small">{companies.map((item) => <button aria-pressed={company === item.id} className={company === item.id ? 'active' : ''} key={item.id} onClick={() => setCompany(item.id)} type="button">{item.name}</button>)}</div>
+        <div className="company-filters small"><button aria-pressed={company === 0} className={company === 0 ? 'active' : ''} onClick={() => setCompany(0)} type="button">전체</button>{companies.map((item) => <button aria-pressed={company === item.id} className={company === item.id ? 'active' : ''} key={item.id} onClick={() => setCompany(item.id)} type="button">{item.name}</button>)}</div>
         <div className="history-filter-fields">
           <label><span>날짜</span><input aria-label="기록 날짜" type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
           <label><span>이벤트</span><select aria-label="이벤트 유형" value={eventType} onChange={(event) => setEventType(event.target.value)}>{eventTypes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>

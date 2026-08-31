@@ -49,7 +49,7 @@ test('로그인 API의 실패 제한과 권한별 이동 계약을 보존한다'
   assert.match(loginRoute, /recordLoginFailure\(loginId, request\)/);
   assert.match(loginRoute, /Retry-After': '900'/);
   assert.match(loginRoute, /아이디 또는 비밀번호를 확인해 주세요\./);
-  assert.match(loginRoute, /user\.mustChangePassword[\s\S]+\/change-password[\s\S]+user\.role === 'OWNER'[\s\S]+\/owner[\s\S]+\/today/);
+  assert.match(loginRoute, /user\.mustChangePassword[\s\S]+\/change-password[\s\S]+homeForRole\(user\.role\)/);
 });
 
 test('로그인 전용 반응형 크기와 모바일 캠페인 제거 규칙을 유지한다', () => {

@@ -987,6 +987,119 @@ a { color: inherit; text-decoration: none; }
   .fms-login-page .login-copy h1 { font-size: 36px; }
 }
 
+.owner-organization-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 18px 9px 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.owner-organization-context strong { color: var(--ink); font-size: 13px; }
+
+.company-create-bar {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(180px, .7fr) auto;
+  gap: 12px;
+  align-items: end;
+  padding: 20px;
+  border: 1px solid var(--line-soft);
+  background: #fafafa;
+}
+.company-create-bar label, .platform-form-grid label { display: grid; gap: 8px; font-size: 13px; font-weight: 700; }
+.company-create-bar input, .platform-form-grid input {
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid #d8d8d8;
+  border-radius: 10px;
+  background: #fff;
+}
+.company-create-bar button, .company-management-list button, .platform-status-actions button {
+  min-height: 46px;
+  padding: 0 16px;
+  border: 1px solid #d5d5d5;
+  border-radius: 10px;
+  background: #fff;
+  font-weight: 700;
+  transition: background 160ms ease-out, border-color 160ms ease-out;
+}
+.company-create-bar button { border-color: #111; background: #111; color: #fff; }
+.company-management-list { display: grid; gap: 10px; margin-top: 18px; }
+.company-management-list article {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  gap: 24px;
+  align-items: center;
+  padding: 18px 20px;
+  border: 1px solid var(--line-soft);
+  background: #fff;
+}
+.company-management-list article > div { display: grid; gap: 4px; }
+.company-management-list article span { color: var(--muted); font-size: 12px; }
+.company-management-list dl { display: flex; gap: 24px; margin: 0; }
+.company-management-list dl div { display: grid; gap: 3px; }
+.company-management-list dt { color: var(--muted); font-size: 11px; }
+.company-management-list dd { margin: 0; font-weight: 700; }
+
+.audit-list { border-top: 1px solid #111; }
+.audit-list article {
+  display: grid;
+  grid-template-columns: 150px 1fr 110px;
+  gap: 20px;
+  align-items: start;
+  padding: 18px 4px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.audit-list time, .audit-list em, .audit-list span { color: var(--muted); font-size: 12px; font-style: normal; }
+.audit-list article > div { display: grid; gap: 4px; }
+.audit-list p { margin: 4px 0 0; font-size: 13px; }
+
+.platform-page { width: min(1180px, calc(100% - 48px)); margin: 0 auto; padding: 40px 0 72px; color: #111; }
+.platform-header { display: flex; justify-content: space-between; gap: 24px; padding-bottom: 28px; border-bottom: 1px solid #dcdcdc; }
+.platform-header h1 { margin: 6px 0 8px; font-size: clamp(30px, 4vw, 46px); letter-spacing: -.04em; }
+.platform-header p { margin: 0; color: #696969; }
+.platform-header > div > span { font-size: 11px; font-weight: 800; letter-spacing: .14em; }
+.platform-account { display: flex; align-items: center; gap: 10px; }
+.platform-account a, .platform-account button { padding: 10px 12px; border: 1px solid #ddd; border-radius: 9px; background: #fff; color: #111; font-size: 12px; text-decoration: none; }
+.platform-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 22px 0; }
+.platform-toolbar > div { display: grid; gap: 4px; }
+.platform-toolbar span { color: #707070; font-size: 12px; }
+.platform-toolbar .wide-primary { width: auto; min-width: 140px; margin: 0; padding: 0 18px; }
+.platform-create { margin-bottom: 24px; padding: 24px; border: 1px solid #d9d9d9; background: #fafafa; }
+.platform-create h2 { margin: 0 0 20px; }
+.platform-form-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.platform-create > .wide-primary { width: auto; margin: 20px 0 0 auto; padding: 0 22px; }
+.platform-list { display: grid; gap: 10px; }
+.platform-list article { border: 1px solid #ddd; background: #fff; transition: border-color 160ms ease-out; }
+.platform-list article.selected { border-color: #111; }
+.platform-org-main { display: flex; width: 100%; align-items: center; justify-content: space-between; padding: 18px 20px 12px; border: 0; background: transparent; text-align: left; }
+.platform-org-main > span { display: grid; gap: 4px; }
+.platform-org-main small { color: #707070; }
+.organization-status { padding: 6px 9px; border-radius: 999px; background: #efefef; color: #555; font-size: 10px; font-style: normal; font-weight: 800; }
+.organization-status.status-active { background: #e8f7ef; color: #08743a; }
+.organization-status.status-suspended { background: #fff1db; color: #985100; }
+.platform-list dl { display: flex; gap: 44px; margin: 0; padding: 0 20px 18px; }
+.platform-list dl div { display: flex; align-items: baseline; gap: 7px; }
+.platform-list dt { color: #777; font-size: 11px; }
+.platform-list dd { margin: 0; font-size: 18px; font-weight: 800; }
+.platform-status-actions { display: flex; align-items: center; gap: 8px; padding: 14px 20px; border-top: 1px solid #eee; }
+.platform-status-actions span { margin-right: auto; color: #666; font-size: 12px; }
+
+@media (max-width: 760px) {
+  .company-create-bar, .company-management-list article, .audit-list article { grid-template-columns: 1fr; }
+  .company-management-list dl { justify-content: space-between; }
+  .platform-page { width: min(100% - 32px, 560px); padding-top: 24px; }
+  .platform-header, .platform-toolbar { align-items: stretch; flex-direction: column; }
+  .platform-account { flex-wrap: wrap; }
+  .platform-form-grid { grid-template-columns: 1fr; }
+  .platform-list dl { justify-content: space-between; gap: 12px; }
+  .platform-status-actions { flex-wrap: wrap; }
+  .platform-status-actions span { width: 100%; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     scroll-behavior: auto !important;

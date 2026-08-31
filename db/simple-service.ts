@@ -2,12 +2,18 @@ import { env } from 'cloudflare:workers';
 import { validateNewPassword } from '@/app/lib/password-policy';
 
 export type { DailyStatusCode } from '@/app/lib/fms-domain';
-export type AppRole = 'EMPLOYEE' | 'OWNER';
+export type AppRole = 'EMPLOYEE' | 'ORG_ADMIN' | 'PLATFORM_ADMIN';
+export type OrganizationStatus = 'ACTIVE' | 'SUSPENDED' | 'ARCHIVED';
 
 export type AppUser = {
   id: number;
   name: string;
   loginId: string;
+  organizationId: number;
+  organizationName: string;
+  organizationSlug: string;
+  organizationStatus: OrganizationStatus;
+  organizationTimezone: string;
   companyId: number;
   companyName: string;
   role: AppRole;
@@ -15,7 +21,8 @@ export type AppUser = {
   mustChangePassword: boolean;
 };
 
-const companies = [
+const SAMJUNG_ORGANIZATION_ID = 1;
+const samjungCompanies = [
   [1, 'COMPANY_ENG', '삼정건설이엔지'],
   [2, 'COMPANY_ARCH', '삼정이엔씨건축사사무소'],
   [3, 'COMPANY_ENM', '삼정이엔엠'],
@@ -60,48 +67,72 @@ export async function ensureSimpleDatabase() {
 async function initializeSimpleDatabase() {
   const db = getSimpleD1();
   await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS fms_organizations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','SUSPENDED','ARCHIVED')),
+      timezone TEXT NOT NULL DEFAULT 'Asia/Seoul', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS fms_tenant_migration_issues (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, table_name TEXT NOT NULL, record_id INTEGER NOT NULL,
+      issue TEXT NOT NULL, detected_at TEXT NOT NULL, UNIQUE(table_name, record_id, issue)
+    )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS fms_companies (
-      id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE,
-      timezone TEXT NOT NULL DEFAULT 'Asia/Seoul', created_at TEXT NOT NULL
+      id INTEGER PRIMARY KEY, organization_id INTEGER NOT NULL DEFAULT 1,
+      code TEXT NOT NULL UNIQUE, name TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','INACTIVE')),
+      timezone TEXT NOT NULL DEFAULT 'Asia/Seoul', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      FOREIGN KEY(organization_id) REFERENCES fms_organizations(id)
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS fms_users (
       id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, login_id TEXT NOT NULL UNIQUE,
-      password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, company_id INTEGER NOT NULL,
-      role TEXT NOT NULL DEFAULT 'EMPLOYEE', is_active INTEGER NOT NULL DEFAULT 1,
+      password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, organization_id INTEGER NOT NULL DEFAULT 1,
+      company_id INTEGER NOT NULL,
+      role TEXT NOT NULL DEFAULT 'EMPLOYEE' CHECK(role IN ('EMPLOYEE','ORG_ADMIN','PLATFORM_ADMIN')),
+      is_active INTEGER NOT NULL DEFAULT 1,
       must_change_password INTEGER NOT NULL DEFAULT 0, deleted_at TEXT,
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      FOREIGN KEY(organization_id) REFERENCES fms_organizations(id),
       FOREIGN KEY(company_id) REFERENCES fms_companies(id)
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS daily_statuses (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, status_date TEXT NOT NULL,
+      id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL DEFAULT 1,
+      user_id INTEGER NOT NULL, status_date TEXT NOT NULL,
       status TEXT NOT NULL, site_name TEXT, expected_end_time TEXT, updated_at TEXT NOT NULL,
-      UNIQUE(user_id, status_date), FOREIGN KEY(user_id) REFERENCES fms_users(id)
+      UNIQUE(user_id, status_date), FOREIGN KEY(organization_id) REFERENCES fms_organizations(id),
+      FOREIGN KEY(user_id) REFERENCES fms_users(id)
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS daily_status_history (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, status_date TEXT NOT NULL,
+      id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL DEFAULT 1,
+      user_id INTEGER NOT NULL, status_date TEXT NOT NULL,
       status TEXT NOT NULL, site_name TEXT, expected_end_time TEXT, changed_by_user_id INTEGER NOT NULL,
-      created_at TEXT NOT NULL, FOREIGN KEY(user_id) REFERENCES fms_users(id),
+      created_at TEXT NOT NULL, FOREIGN KEY(organization_id) REFERENCES fms_organizations(id),
+      FOREIGN KEY(user_id) REFERENCES fms_users(id),
       FOREIGN KEY(changed_by_user_id) REFERENCES fms_users(id)
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS fms_owner_company_access (
-      owner_user_id INTEGER NOT NULL, company_id INTEGER NOT NULL, created_at TEXT NOT NULL,
+      owner_user_id INTEGER NOT NULL, organization_id INTEGER NOT NULL DEFAULT 1,
+      company_id INTEGER NOT NULL, created_at TEXT NOT NULL,
       UNIQUE(owner_user_id, company_id), FOREIGN KEY(owner_user_id) REFERENCES fms_users(id),
+      FOREIGN KEY(organization_id) REFERENCES fms_organizations(id),
       FOREIGN KEY(company_id) REFERENCES fms_companies(id)
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS employee_status_events (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, company_id INTEGER NOT NULL, employee_id INTEGER NOT NULL,
+      id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL DEFAULT 1,
+      company_id INTEGER NOT NULL, employee_id INTEGER NOT NULL,
       event_type TEXT NOT NULL CHECK(event_type IN ('CLOCK_IN','OUTSIDE_START','OUTSIDE_END','CLOCK_OUT','STATUS_RESET')),
       status_date TEXT NOT NULL, occurred_at TEXT NOT NULL, created_at TEXT NOT NULL,
       performed_by_user_id INTEGER NOT NULL,
       source TEXT NOT NULL CHECK(source IN ('EMPLOYEE','ADMIN','MIGRATION')), note TEXT NOT NULL DEFAULT '',
       site_name TEXT, expected_end_time TEXT, correction_of_event_id INTEGER, request_key TEXT NOT NULL UNIQUE,
       legacy_history_id INTEGER UNIQUE, legacy_status_id INTEGER UNIQUE,
+      FOREIGN KEY(organization_id) REFERENCES fms_organizations(id),
       FOREIGN KEY(company_id) REFERENCES fms_companies(id), FOREIGN KEY(employee_id) REFERENCES fms_users(id),
       FOREIGN KEY(performed_by_user_id) REFERENCES fms_users(id),
       FOREIGN KEY(correction_of_event_id) REFERENCES employee_status_events(id)
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS employee_leaves (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, company_id INTEGER NOT NULL, employee_id INTEGER NOT NULL,
+      id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL DEFAULT 1,
+      company_id INTEGER NOT NULL, employee_id INTEGER NOT NULL,
       leave_date TEXT NOT NULL, leave_type TEXT NOT NULL DEFAULT 'FULL_DAY'
         CHECK(leave_type IN ('FULL_DAY','AM_HALF','PM_HALF')),
       source TEXT NOT NULL CHECK(source IN ('EMPLOYEE','ADMIN','MIGRATION')),
@@ -109,15 +140,18 @@ async function initializeSimpleDatabase() {
       updated_at TEXT NOT NULL, memo TEXT NOT NULL DEFAULT '', cancelled_by_user_id INTEGER,
       cancelled_at TEXT, cancellation_reason TEXT,
       request_key TEXT NOT NULL UNIQUE, legacy_history_id INTEGER UNIQUE, legacy_status_id INTEGER UNIQUE,
+      FOREIGN KEY(organization_id) REFERENCES fms_organizations(id),
       FOREIGN KEY(company_id) REFERENCES fms_companies(id), FOREIGN KEY(employee_id) REFERENCES fms_users(id),
       FOREIGN KEY(created_by_user_id) REFERENCES fms_users(id), FOREIGN KEY(updated_by_user_id) REFERENCES fms_users(id),
       FOREIGN KEY(cancelled_by_user_id) REFERENCES fms_users(id)
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS fms_audit_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT, company_id INTEGER, actor_user_id INTEGER NOT NULL,
+      id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL DEFAULT 1,
+      company_id INTEGER, actor_user_id INTEGER NOT NULL,
       target_type TEXT NOT NULL, target_id INTEGER NOT NULL, action TEXT NOT NULL, request_key TEXT NOT NULL UNIQUE,
       before_json TEXT NOT NULL, after_json TEXT NOT NULL,
       reason TEXT NOT NULL CHECK(length(trim(reason)) BETWEEN 2 AND 300), created_at TEXT NOT NULL,
+      FOREIGN KEY(organization_id) REFERENCES fms_organizations(id),
       FOREIGN KEY(company_id) REFERENCES fms_companies(id), FOREIGN KEY(actor_user_id) REFERENCES fms_users(id)
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS fms_sessions (
@@ -127,18 +161,68 @@ async function initializeSimpleDatabase() {
     db.prepare(`CREATE TABLE IF NOT EXISTS fms_login_failures (
       id INTEGER PRIMARY KEY AUTOINCREMENT, key_hash TEXT NOT NULL, failed_at INTEGER NOT NULL
     )`),
+  ]);
+
+  await ensureColumn(db, 'fms_companies', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'fms_companies', 'status', "TEXT NOT NULL DEFAULT 'ACTIVE'");
+  await ensureColumn(db, 'fms_companies', 'updated_at', "TEXT NOT NULL DEFAULT ''");
+  await ensureColumn(db, 'fms_users', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'fms_users', 'deleted_at', 'TEXT');
+  await ensureColumn(db, 'fms_users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0');
+  await ensureColumn(db, 'fms_owner_company_access', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'daily_statuses', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'daily_status_history', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'employee_status_events', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'employee_leaves', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'employee_leaves', 'cancelled_by_user_id', 'INTEGER REFERENCES fms_users(id)');
+  await ensureColumn(db, 'fms_audit_logs', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
+
+  const now = new Date().toISOString();
+  await db.prepare(`INSERT OR IGNORE INTO fms_organizations
+    (id, name, slug, status, timezone, created_at, updated_at)
+    VALUES (?, '삼정', 'samjung', 'ACTIVE', 'Asia/Seoul', ?, ?)`)
+    .bind(SAMJUNG_ORGANIZATION_ID, now, now).run();
+  await db.prepare("UPDATE fms_companies SET updated_at = created_at WHERE updated_at = ''").run();
+  const legacyOwnerCount = Number((await db.prepare(
+    "SELECT COUNT(*) AS count FROM fms_users WHERE role = 'OWNER'",
+  ).first<{ count: number }>())?.count ?? 0);
+  if (legacyOwnerCount === 1) {
+    await db.prepare("UPDATE fms_users SET role = 'PLATFORM_ADMIN' WHERE role = 'OWNER'").run();
+  } else if (legacyOwnerCount > 1) {
+    await db.batch([
+      db.prepare(`INSERT OR IGNORE INTO fms_tenant_migration_issues
+        (table_name, record_id, issue, detected_at)
+        SELECT 'fms_users', id, 'PLATFORM_ADMIN_SELECTION_REQUIRED', ?
+        FROM fms_users WHERE role = 'OWNER'`).bind(now),
+      db.prepare("UPDATE fms_users SET role = 'ORG_ADMIN' WHERE role = 'OWNER'"),
+    ]);
+  }
+
+  await db.batch([
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_organizations_status_name ON fms_organizations(status, name)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_companies_org_status ON fms_companies(organization_id, status, name)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_users_company_active ON fms_users(company_id, is_active)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_users_org_company_active ON fms_users(organization_id, company_id, is_active)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_users_org_role_active ON fms_users(organization_id, role, is_active)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_daily_statuses_date_status ON daily_statuses(status_date, status)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_daily_statuses_org_date_status ON daily_statuses(organization_id, status_date, status)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_daily_status_history_user_created ON daily_status_history(user_id, created_at)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_daily_status_history_org_created ON daily_status_history(organization_id, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_owner_company_access_company ON fms_owner_company_access(company_id, owner_user_id)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_status_events_employee_date ON employee_status_events(employee_id, status_date, occurred_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_status_events_company_date ON employee_status_events(company_id, status_date, event_type)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_status_events_org_employee_date ON employee_status_events(organization_id, employee_id, status_date, occurred_at)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_status_events_org_company_date ON employee_status_events(organization_id, company_id, status_date, event_type)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_leaves_company_date ON employee_leaves(company_id, leave_date)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_leaves_employee_date ON employee_leaves(employee_id, leave_date)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_leaves_org_employee_date ON employee_leaves(organization_id, employee_id, leave_date)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_leaves_org_company_date ON employee_leaves(organization_id, company_id, leave_date)'),
     db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_employee_leaves_active_day ON employee_leaves(employee_id, leave_date) WHERE cancelled_at IS NULL'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_actor_created ON fms_audit_logs(actor_user_id, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_target_created ON fms_audit_logs(target_type, target_id, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_action_created ON fms_audit_logs(action, created_at)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_org_created ON fms_audit_logs(organization_id, created_at)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_org_target_created ON fms_audit_logs(organization_id, target_type, target_id, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_sessions_user ON fms_sessions(user_id)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_login_failures_key_time ON fms_login_failures(key_hash, failed_at)'),
   ]);
@@ -268,36 +352,156 @@ async function initializeSimpleDatabase() {
       BEFORE UPDATE ON fms_audit_logs BEGIN SELECT RAISE(ABORT, 'AUDIT_LOGS_IMMUTABLE'); END`),
     db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_audit_logs_no_delete
       BEFORE DELETE ON fms_audit_logs BEGIN SELECT RAISE(ABORT, 'AUDIT_LOGS_IMMUTABLE'); END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_organizations_validate_status_v1
+      BEFORE INSERT ON fms_organizations WHEN NEW.status NOT IN ('ACTIVE','SUSPENDED','ARCHIVED')
+      BEGIN SELECT RAISE(ABORT, 'INVALID_ORGANIZATION_STATUS'); END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_organizations_validate_status_update_v1
+      BEFORE UPDATE ON fms_organizations WHEN NEW.status NOT IN ('ACTIVE','SUSPENDED','ARCHIVED')
+      BEGIN SELECT RAISE(ABORT, 'INVALID_ORGANIZATION_STATUS'); END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_organizations_no_delete_v1
+      BEFORE DELETE ON fms_organizations BEGIN SELECT RAISE(ABORT, 'ORGANIZATION_DELETE_FORBIDDEN'); END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_companies_validate_tenant_v1
+      BEFORE INSERT ON fms_companies BEGIN
+        SELECT CASE WHEN NEW.status NOT IN ('ACTIVE','INACTIVE')
+          THEN RAISE(ABORT, 'INVALID_COMPANY_STATUS') END;
+        SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM fms_organizations o WHERE o.id = NEW.organization_id)
+          THEN RAISE(ABORT, 'COMPANY_ORGANIZATION_MISMATCH') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_companies_protect_tenant_v1
+      BEFORE UPDATE ON fms_companies BEGIN
+        SELECT CASE WHEN NEW.organization_id != OLD.organization_id
+          THEN RAISE(ABORT, 'COMPANY_ORGANIZATION_IMMUTABLE') END;
+        SELECT CASE WHEN NEW.status NOT IN ('ACTIVE','INACTIVE')
+          THEN RAISE(ABORT, 'INVALID_COMPANY_STATUS') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_companies_no_delete_v1
+      BEFORE DELETE ON fms_companies BEGIN SELECT RAISE(ABORT, 'COMPANY_DELETE_FORBIDDEN'); END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_users_validate_tenant_v1
+      BEFORE INSERT ON fms_users BEGIN
+        SELECT CASE WHEN NEW.role NOT IN ('EMPLOYEE','ORG_ADMIN','PLATFORM_ADMIN')
+          THEN RAISE(ABORT, 'INVALID_USER_ROLE') END;
+        SELECT CASE WHEN NOT EXISTS (
+          SELECT 1 FROM fms_companies c WHERE c.id = NEW.company_id
+            AND c.organization_id = NEW.organization_id
+        ) THEN RAISE(ABORT, 'USER_COMPANY_ORGANIZATION_MISMATCH') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_users_protect_tenant_v1
+      BEFORE UPDATE ON fms_users BEGIN
+        SELECT CASE WHEN NEW.organization_id != OLD.organization_id
+          THEN RAISE(ABORT, 'USER_ORGANIZATION_IMMUTABLE') END;
+        SELECT CASE WHEN NEW.role NOT IN ('EMPLOYEE','ORG_ADMIN','PLATFORM_ADMIN')
+          THEN RAISE(ABORT, 'INVALID_USER_ROLE') END;
+        SELECT CASE WHEN NOT EXISTS (
+          SELECT 1 FROM fms_companies c WHERE c.id = NEW.company_id
+            AND c.organization_id = NEW.organization_id
+        ) THEN RAISE(ABORT, 'USER_COMPANY_ORGANIZATION_MISMATCH') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_users_no_delete_v1
+      BEFORE DELETE ON fms_users BEGIN SELECT RAISE(ABORT, 'USER_DELETE_FORBIDDEN'); END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_owner_company_access_validate_tenant_v1
+      BEFORE INSERT ON fms_owner_company_access BEGIN
+        SELECT CASE WHEN NOT EXISTS (
+          SELECT 1 FROM fms_users u JOIN fms_companies c ON c.id = NEW.company_id
+          WHERE u.id = NEW.owner_user_id AND u.role IN ('ORG_ADMIN','PLATFORM_ADMIN')
+            AND u.organization_id = NEW.organization_id AND c.organization_id = NEW.organization_id
+        ) THEN RAISE(ABORT, 'ADMIN_COMPANY_ORGANIZATION_MISMATCH') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_owner_company_access_protect_tenant_v1
+      BEFORE UPDATE ON fms_owner_company_access BEGIN
+        SELECT CASE WHEN NOT EXISTS (
+          SELECT 1 FROM fms_users u JOIN fms_companies c ON c.id = NEW.company_id
+          WHERE u.id = NEW.owner_user_id AND u.role IN ('ORG_ADMIN','PLATFORM_ADMIN')
+            AND u.organization_id = NEW.organization_id AND c.organization_id = NEW.organization_id
+        ) THEN RAISE(ABORT, 'ADMIN_COMPANY_ORGANIZATION_MISMATCH') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS daily_statuses_validate_tenant_v1
+      BEFORE INSERT ON daily_statuses BEGIN
+        SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM fms_users u WHERE u.id = NEW.user_id
+          AND u.organization_id = NEW.organization_id)
+          THEN RAISE(ABORT, 'DAILY_STATUS_ORGANIZATION_MISMATCH') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS daily_statuses_protect_tenant_v1
+      BEFORE UPDATE ON daily_statuses WHEN NEW.organization_id != OLD.organization_id
+        OR NOT EXISTS (SELECT 1 FROM fms_users u WHERE u.id = NEW.user_id
+          AND u.organization_id = NEW.organization_id)
+      BEGIN SELECT RAISE(ABORT, 'DAILY_STATUS_ORGANIZATION_MISMATCH'); END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS daily_status_history_validate_tenant_v1
+      BEFORE INSERT ON daily_status_history BEGIN
+        SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM fms_users u WHERE u.id = NEW.user_id
+          AND u.organization_id = NEW.organization_id)
+          THEN RAISE(ABORT, 'STATUS_HISTORY_ORGANIZATION_MISMATCH') END;
+        SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM fms_users u WHERE u.id = NEW.changed_by_user_id
+          AND (u.organization_id = NEW.organization_id OR u.role = 'PLATFORM_ADMIN'))
+          THEN RAISE(ABORT, 'STATUS_HISTORY_ACTOR_ORGANIZATION_MISMATCH') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_status_events_validate_tenant_v1
+      BEFORE INSERT ON employee_status_events BEGIN
+        SELECT CASE WHEN NOT EXISTS (
+          SELECT 1 FROM fms_companies c JOIN fms_users employee ON employee.id = NEW.employee_id
+          JOIN fms_users actor ON actor.id = NEW.performed_by_user_id
+          WHERE c.id = NEW.company_id AND c.organization_id = NEW.organization_id
+            AND employee.organization_id = NEW.organization_id AND employee.company_id = NEW.company_id
+            AND (actor.organization_id = NEW.organization_id OR actor.role = 'PLATFORM_ADMIN')
+        ) THEN RAISE(ABORT, 'STATUS_EVENT_ORGANIZATION_MISMATCH') END;
+        SELECT CASE WHEN NEW.correction_of_event_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM employee_status_events basis WHERE basis.id = NEW.correction_of_event_id
+            AND basis.organization_id = NEW.organization_id AND basis.employee_id = NEW.employee_id
+        ) THEN RAISE(ABORT, 'STATUS_EVENT_CORRECTION_ORGANIZATION_MISMATCH') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_leaves_validate_tenant_v1
+      BEFORE INSERT ON employee_leaves BEGIN
+        SELECT CASE WHEN NOT EXISTS (
+          SELECT 1 FROM fms_companies c JOIN fms_users employee ON employee.id = NEW.employee_id
+          JOIN fms_users actor ON actor.id = NEW.created_by_user_id
+          WHERE c.id = NEW.company_id AND c.organization_id = NEW.organization_id
+            AND employee.organization_id = NEW.organization_id AND employee.company_id = NEW.company_id
+            AND (actor.organization_id = NEW.organization_id OR actor.role = 'PLATFORM_ADMIN')
+        ) THEN RAISE(ABORT, 'LEAVE_ORGANIZATION_MISMATCH') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_leaves_protect_tenant_v1
+      BEFORE UPDATE ON employee_leaves BEGIN
+        SELECT CASE WHEN NEW.organization_id != OLD.organization_id
+          THEN RAISE(ABORT, 'LEAVE_ORGANIZATION_IMMUTABLE') END;
+        SELECT CASE WHEN NEW.updated_by_user_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM fms_users u WHERE u.id = NEW.updated_by_user_id
+            AND (u.organization_id = NEW.organization_id OR u.role = 'PLATFORM_ADMIN')
+        ) THEN RAISE(ABORT, 'LEAVE_ACTOR_ORGANIZATION_MISMATCH') END;
+        SELECT CASE WHEN NEW.cancelled_by_user_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM fms_users u WHERE u.id = NEW.cancelled_by_user_id
+            AND (u.organization_id = NEW.organization_id OR u.role = 'PLATFORM_ADMIN')
+        ) THEN RAISE(ABORT, 'LEAVE_ACTOR_ORGANIZATION_MISMATCH') END;
+      END`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_audit_logs_validate_tenant_v1
+      BEFORE INSERT ON fms_audit_logs BEGIN
+        SELECT CASE WHEN NOT EXISTS (
+          SELECT 1 FROM fms_users actor WHERE actor.id = NEW.actor_user_id
+            AND (actor.organization_id = NEW.organization_id OR actor.role = 'PLATFORM_ADMIN')
+        ) THEN RAISE(ABORT, 'AUDIT_ACTOR_ORGANIZATION_MISMATCH') END;
+        SELECT CASE WHEN NEW.company_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM fms_companies c WHERE c.id = NEW.company_id
+            AND c.organization_id = NEW.organization_id
+        ) THEN RAISE(ABORT, 'AUDIT_COMPANY_ORGANIZATION_MISMATCH') END;
+        SELECT CASE WHEN NEW.target_type LIKE 'EMPLOYEE%' AND NOT EXISTS (
+          SELECT 1 FROM fms_users target WHERE target.id = NEW.target_id
+            AND target.organization_id = NEW.organization_id
+        ) THEN RAISE(ABORT, 'AUDIT_TARGET_ORGANIZATION_MISMATCH') END;
+        SELECT CASE WHEN NEW.target_type = 'COMPANY' AND NOT EXISTS (
+          SELECT 1 FROM fms_companies target WHERE target.id = NEW.target_id
+            AND target.organization_id = NEW.organization_id
+        ) THEN RAISE(ABORT, 'AUDIT_TARGET_ORGANIZATION_MISMATCH') END;
+        SELECT CASE WHEN NEW.target_type = 'ORGANIZATION' AND NEW.target_id != NEW.organization_id
+          THEN RAISE(ABORT, 'AUDIT_TARGET_ORGANIZATION_MISMATCH') END;
+      END`),
   ]);
 
-  const userColumns = await db.prepare('PRAGMA table_info(fms_users)').all<{ name: string }>();
-  if (!userColumns.results.some((column) => column.name === 'deleted_at')) {
-    await db.prepare('ALTER TABLE fms_users ADD COLUMN deleted_at TEXT').run();
-  }
-  if (!userColumns.results.some((column) => column.name === 'must_change_password')) {
-    await db.batch([
-      db.prepare('ALTER TABLE fms_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0'),
-      db.prepare("UPDATE fms_users SET must_change_password = 1 WHERE role = 'EMPLOYEE' AND deleted_at IS NULL"),
-    ]);
-  }
-
-  const companyColumns = await db.prepare('PRAGMA table_info(fms_companies)').all<{ name: string }>();
-  if (!companyColumns.results.some((column) => column.name === 'timezone')) {
-    await db.prepare("ALTER TABLE fms_companies ADD COLUMN timezone TEXT NOT NULL DEFAULT 'Asia/Seoul'").run();
-  }
-
-  const leaveColumns = await db.prepare('PRAGMA table_info(employee_leaves)').all<{ name: string }>();
-  if (!leaveColumns.results.some((column) => column.name === 'cancelled_by_user_id')) {
-    await db.prepare('ALTER TABLE employee_leaves ADD COLUMN cancelled_by_user_id INTEGER REFERENCES fms_users(id)').run();
-  }
-
-  const now = new Date().toISOString();
-  await db.batch(companies.map(([id, code, name]) =>
-    db.prepare('INSERT OR IGNORE INTO fms_companies (id, code, name, created_at) VALUES (?, ?, ?, ?)')
-      .bind(id, code, name, now),
+  await db.batch(samjungCompanies.map(([id, code, name]) =>
+    db.prepare(`INSERT OR IGNORE INTO fms_companies
+      (id, organization_id, code, name, status, timezone, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'ACTIVE', 'Asia/Seoul', ?, ?)`)
+      .bind(id, SAMJUNG_ORGANIZATION_ID, code, name, now, now),
   ));
 
-  const existingOwner = await db.prepare("SELECT id FROM fms_users WHERE role = 'OWNER' OR login_id = 'owner' LIMIT 1").first();
+  const existingOwner = await db.prepare("SELECT id FROM fms_users WHERE role = 'PLATFORM_ADMIN' OR login_id = 'owner' LIMIT 1").first();
   if (!existingOwner) {
     const ownerPassword = env.FMS_OWNER_PASSWORD ?? '';
     const passwordIssue = validateNewPassword(ownerPassword, 'owner');
@@ -306,16 +510,94 @@ async function initializeSimpleDatabase() {
     }
     const { salt, hash } = await createPassword(ownerPassword);
     await db.prepare(`INSERT INTO fms_users
-      (id, name, login_id, password_hash, password_salt, company_id, role, is_active, must_change_password, created_at, updated_at)
-      VALUES (1, '사장님', 'owner', ?, ?, 1, 'OWNER', 1, 0, ?, ?)`)
-      .bind(hash, salt, now, now).run();
+      (id, name, login_id, password_hash, password_salt, organization_id, company_id, role,
+        is_active, must_change_password, created_at, updated_at)
+      VALUES (1, '사장님', 'owner', ?, ?, ?, 1, 'PLATFORM_ADMIN', 1, 0, ?, ?)`)
+      .bind(hash, salt, SAMJUNG_ORGANIZATION_ID, now, now).run();
   }
 
-  await db.prepare(`INSERT OR IGNORE INTO fms_owner_company_access (owner_user_id, company_id, created_at)
-    SELECT u.id, c.id, ? FROM fms_users u CROSS JOIN fms_companies c
-    WHERE u.role = 'OWNER' AND u.login_id = 'owner' AND u.deleted_at IS NULL`).bind(now).run();
+  await db.prepare(`INSERT OR IGNORE INTO fms_owner_company_access
+      (owner_user_id, organization_id, company_id, created_at)
+    SELECT u.id, u.organization_id, c.id, ? FROM fms_users u
+    JOIN fms_companies c ON c.organization_id = u.organization_id
+    WHERE u.role IN ('ORG_ADMIN','PLATFORM_ADMIN') AND u.login_id = 'owner'
+      AND u.deleted_at IS NULL`).bind(now).run();
 
+  await recordTenantMigrationIssues(db, now);
   await backfillOperationData(db);
+  await db.prepare(`INSERT OR IGNORE INTO fms_audit_logs
+      (organization_id, company_id, actor_user_id, target_type, target_id, action, request_key,
+        before_json, after_json, reason, created_at)
+    SELECT ?, NULL, u.id, 'ORGANIZATION', ?, 'COMMERCIAL_PHASE2_MIGRATION',
+      'system_commercial_phase2_migration', '{}',
+      '{"organization":"삼정","status":"ACTIVE"}', '상용 Phase 2 조직 이관', ?
+    FROM fms_users u WHERE u.role = 'PLATFORM_ADMIN' ORDER BY u.id LIMIT 1`)
+    .bind(SAMJUNG_ORGANIZATION_ID, SAMJUNG_ORGANIZATION_ID, now).run();
+}
+
+async function ensureColumn(db: D1Database, table: string, column: string, definition: string) {
+  const columns = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+  if (!columns.results.some((item) => item.name === column)) {
+    await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run();
+  }
+}
+
+async function recordTenantMigrationIssues(db: D1Database, detectedAt: string) {
+  await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO fms_tenant_migration_issues
+      (table_name, record_id, issue, detected_at)
+      SELECT 'fms_users', u.id, 'COMPANY_ORGANIZATION_MISMATCH', ? FROM fms_users u
+      LEFT JOIN fms_companies c ON c.id = u.company_id
+      WHERE c.id IS NULL OR c.organization_id != u.organization_id`).bind(detectedAt),
+    db.prepare(`INSERT OR IGNORE INTO fms_tenant_migration_issues
+      (table_name, record_id, issue, detected_at)
+      SELECT 'fms_owner_company_access', a.rowid, 'ADMIN_COMPANY_ORGANIZATION_MISMATCH', ?
+      FROM fms_owner_company_access a
+      LEFT JOIN fms_users u ON u.id = a.owner_user_id
+      LEFT JOIN fms_companies c ON c.id = a.company_id
+      WHERE u.id IS NULL OR c.id IS NULL OR u.organization_id != a.organization_id
+        OR c.organization_id != a.organization_id`).bind(detectedAt),
+    db.prepare(`INSERT OR IGNORE INTO fms_tenant_migration_issues
+      (table_name, record_id, issue, detected_at)
+      SELECT 'daily_statuses', d.id, 'DAILY_STATUS_TENANT_LINK_MISMATCH', ?
+      FROM daily_statuses d LEFT JOIN fms_users u ON u.id = d.user_id
+      WHERE u.id IS NULL OR u.organization_id != d.organization_id`).bind(detectedAt),
+    db.prepare(`INSERT OR IGNORE INTO fms_tenant_migration_issues
+      (table_name, record_id, issue, detected_at)
+      SELECT 'daily_status_history', h.id, 'STATUS_HISTORY_TENANT_LINK_MISMATCH', ?
+      FROM daily_status_history h
+      LEFT JOIN fms_users target ON target.id = h.user_id
+      LEFT JOIN fms_users actor ON actor.id = h.changed_by_user_id
+      WHERE target.id IS NULL OR actor.id IS NULL OR target.organization_id != h.organization_id
+        OR (actor.role != 'PLATFORM_ADMIN' AND actor.organization_id != h.organization_id)`).bind(detectedAt),
+    db.prepare(`INSERT OR IGNORE INTO fms_tenant_migration_issues
+      (table_name, record_id, issue, detected_at)
+      SELECT 'employee_status_events', e.id, 'EVENT_TENANT_LINK_MISMATCH', ?
+      FROM employee_status_events e
+      LEFT JOIN fms_users employee ON employee.id = e.employee_id
+      LEFT JOIN fms_users actor ON actor.id = e.performed_by_user_id
+      LEFT JOIN fms_companies c ON c.id = e.company_id
+      WHERE employee.id IS NULL OR actor.id IS NULL OR c.id IS NULL
+        OR employee.organization_id != e.organization_id OR c.organization_id != e.organization_id
+        OR (actor.role != 'PLATFORM_ADMIN' AND actor.organization_id != e.organization_id)`).bind(detectedAt),
+    db.prepare(`INSERT OR IGNORE INTO fms_tenant_migration_issues
+      (table_name, record_id, issue, detected_at)
+      SELECT 'employee_leaves', l.id, 'LEAVE_TENANT_LINK_MISMATCH', ? FROM employee_leaves l
+      LEFT JOIN fms_users employee ON employee.id = l.employee_id
+      LEFT JOIN fms_users actor ON actor.id = l.created_by_user_id
+      LEFT JOIN fms_companies c ON c.id = l.company_id
+      WHERE employee.id IS NULL OR actor.id IS NULL OR c.id IS NULL
+        OR employee.organization_id != l.organization_id OR c.organization_id != l.organization_id
+        OR (actor.role != 'PLATFORM_ADMIN' AND actor.organization_id != l.organization_id)`).bind(detectedAt),
+    db.prepare(`INSERT OR IGNORE INTO fms_tenant_migration_issues
+      (table_name, record_id, issue, detected_at)
+      SELECT 'fms_audit_logs', a.id, 'AUDIT_TENANT_LINK_MISMATCH', ? FROM fms_audit_logs a
+      LEFT JOIN fms_users actor ON actor.id = a.actor_user_id
+      LEFT JOIN fms_companies c ON c.id = a.company_id
+      WHERE actor.id IS NULL OR (a.company_id IS NOT NULL AND c.id IS NULL)
+        OR (actor.role != 'PLATFORM_ADMIN' AND actor.organization_id != a.organization_id)
+        OR (c.id IS NOT NULL AND c.organization_id != a.organization_id)`).bind(detectedAt),
+  ]);
 }
 
 async function backfillOperationData(db: D1Database) {
@@ -409,13 +691,13 @@ async function backfillOperationData(db: D1Database) {
       )`),
     db.prepare("UPDATE daily_statuses SET status = 'WORKING' WHERE status = 'WORK'"),
     db.prepare(`INSERT OR IGNORE INTO fms_audit_logs
-      (company_id, actor_user_id, target_type, target_id, action, request_key,
+      (organization_id, company_id, actor_user_id, target_type, target_id, action, request_key,
         before_json, after_json, reason, created_at)
-      SELECT NULL, u.id, 'SYSTEM_MIGRATION', 0, 'CORE_OPERATION_PHASE1_BACKFILL',
+      SELECT u.organization_id, NULL, u.id, 'SYSTEM_MIGRATION', 0, 'CORE_OPERATION_PHASE1_BACKFILL',
         'system_core_operation_phase1_backfill', 'null',
         '{"migration":"core_operation_phase1","status":"complete"}',
         'Core Operation Phase 1 기존 기록 이관 완료', ?
-      FROM fms_users u WHERE u.role = 'OWNER' AND u.login_id = 'owner' LIMIT 1`)
+      FROM fms_users u WHERE u.role = 'PLATFORM_ADMIN' AND u.login_id = 'owner' LIMIT 1`)
       .bind(new Date().toISOString()),
   ]);
 }
@@ -425,6 +707,11 @@ export function userFromRow(row: Record<string, unknown>): AppUser {
     id: Number(row.id),
     name: String(row.name),
     loginId: String(row.login_id),
+    organizationId: Number(row.organization_id),
+    organizationName: String(row.organization_name),
+    organizationSlug: String(row.organization_slug),
+    organizationStatus: String(row.organization_status) as OrganizationStatus,
+    organizationTimezone: String(row.organization_timezone),
     companyId: Number(row.company_id),
     companyName: String(row.company_name),
     role: String(row.role) as AppRole,
@@ -435,9 +722,14 @@ export function userFromRow(row: Record<string, unknown>): AppUser {
 
 export async function findUserForLogin(loginId: string) {
   await ensureSimpleDatabase();
-  return getSimpleD1().prepare(`SELECT u.*, c.name AS company_name FROM fms_users u
-    JOIN fms_companies c ON c.id = u.company_id
-    WHERE u.login_id = ? AND u.is_active = 1 AND u.deleted_at IS NULL`)
+  return getSimpleD1().prepare(`SELECT u.*, c.name AS company_name,
+      o.name AS organization_name, o.slug AS organization_slug,
+      o.status AS organization_status, o.timezone AS organization_timezone
+    FROM fms_users u
+    JOIN fms_companies c ON c.id = u.company_id AND c.organization_id = u.organization_id
+    JOIN fms_organizations o ON o.id = u.organization_id
+    WHERE u.login_id = ? AND u.is_active = 1 AND u.deleted_at IS NULL
+      AND (u.role = 'PLATFORM_ADMIN' OR (o.status = 'ACTIVE' AND c.status = 'ACTIVE'))`)
     .bind(loginId).first<Record<string, unknown>>();
 }
 
