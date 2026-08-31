@@ -57,6 +57,8 @@ test('로그인 전용 반응형 크기와 모바일 캠페인 제거 규칙을 
   assert.match(styles, /\.fms-login-panel \{[^}]*460px/);
   assert.match(styles, /\.fms-login-panel \.login-form input \{[^}]*height: 52px;[^}]*border-radius: 14px;/);
   assert.match(styles, /\.fms-login-panel \.login-form > \.login-submit \{[^}]*min-height: 54px;[^}]*border-radius: 14px;/);
+  assert.match(styles, /\.fms-login-panel \.login-field > label \{[^}]*font-size: 14px;[^}]*font-weight: 600;/);
+  assert.match(styles, /button:not\(\.password-visibility-button\):not\(:disabled\):hover/);
   assert.match(styles, /@media \(max-width: 768px\)[\s\S]*?\.fms-login-page \.login-campaign \{ display: none; \}/);
   assert.match(styles, /width: min\(calc\(100% - 48px\), 420px\)/);
   assert.match(styles, /@media \(max-width: 390px\)[\s\S]*?width: calc\(100% - 40px\)/);
