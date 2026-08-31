@@ -82,6 +82,23 @@ test('활성·focus·반응형 메뉴 상태와 reduced-motion의 정적 로고 
   assert.doesNotMatch(reducedMotion, /transform: none !important/);
 });
 
+test('OWNER 모달은 페이지 애니메이션에 갇히지 않고 현재 화면 안에서 스크롤된다', () => {
+  const contentEnter = styles.match(/@keyframes fms-content-enter \{([\s\S]*?)\n\}/)?.[1] ?? '';
+  assert.match(contentEnter, /to \{ opacity: 1; transform: none; \}/);
+  assert.doesNotMatch(contentEnter, /to \{[^}]*translateY\(0\)/);
+
+  const backdropRule = styles.match(/\.modal-backdrop \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(backdropRule, /position: fixed/);
+  assert.match(backdropRule, /height: 100vh/);
+  assert.match(backdropRule, /height: 100dvh/);
+  assert.match(backdropRule, /overflow-y: auto/);
+
+  const modalRule = styles.match(/\.simple-modal \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(modalRule, /max-height: calc\(100vh - 40px\)/);
+  assert.match(modalRule, /max-height: calc\(100dvh - 40px\)/);
+  assert.match(modalRule, /overflow-y: auto/);
+});
+
 test('모바일 보조 메뉴는 기능을 유지하면서 작은 텍스트 액션으로 표시한다', () => {
   assert.match(ownerFrame, /aria-label="관리 및 계정" className="owner-mobile-actions" role="group"/);
   assert.match(ownerFrame, /className="owner-mobile-logout"/);
