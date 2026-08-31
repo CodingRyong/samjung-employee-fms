@@ -44,6 +44,7 @@ type DashboardData = {
   reviewTo?: string;
 };
 const statusCodes: OwnerStatusCode[] = ['WORKING', 'OUTSIDE', 'OFF_WORK', 'LEAVE', 'UNREGISTERED'];
+const kpiStatusCodes: OwnerStatusCode[] = ['WORKING', 'OUTSIDE', 'OFF_WORK', 'LEAVE'];
 
 function statusClass(code: OwnerStatusCode) {
   return code.toLowerCase().replaceAll('_', '-');
@@ -222,7 +223,7 @@ export function OwnerDashboard() {
         <SectionHeader id="status-overview-title" level={1} meta={`총 ${counts.ALL}명`} title="직원 상태" />
         <div className="status-kpi-grid">
           <KpiCard active={statusFilter === 'ALL'} label="전체" onClick={() => setStatusFilter('ALL')} status="ALL" value={counts.ALL} />
-          {statusCodes.map((code) => <KpiCard active={statusFilter === code} key={code} label={STATUS_LABELS[code]} onClick={() => setStatusFilter(code)} percentage={percentage(code)} status={code} value={counts[code]} />)}
+          {kpiStatusCodes.map((code) => <KpiCard active={statusFilter === code} key={code} label={STATUS_LABELS[code]} onClick={() => setStatusFilter(code)} percentage={percentage(code)} status={code} value={counts[code]} />)}
         </div>
       </section>
       <section className={`dashboard-review${reviewIssueCount > 0 ? ' has-issues' : ''}`} aria-labelledby="dashboard-review-title">

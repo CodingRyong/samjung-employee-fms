@@ -26,13 +26,15 @@ test('새로고침은 마지막 갱신 시각과 실패 상태를 구분하고 �
   assert.match(dashboard, /window\.setInterval\(\(\) => void load\(\), 30_000\)/);
 });
 
-test('대형 Donut 없이 전체와 5개 상태를 클릭 가능한 공통 KPI로 제공한다', () => {
+test('대형 Donut 없이 전체와 4개 운영 상태를 클릭 가능한 공통 KPI로 제공한다', () => {
   assert.match(dashboardUi, /export function KpiCard/);
   assert.match(dashboard, /<KpiCard active=\{statusFilter === 'ALL'\}/);
-  assert.match(dashboard, /statusCodes\.map\(\(code\) => <KpiCard/);
+  assert.match(dashboard, /const statusCodes: OwnerStatusCode\[\] = \['WORKING', 'OUTSIDE', 'OFF_WORK', 'LEAVE', 'UNREGISTERED'\]/);
+  assert.match(dashboard, /const kpiStatusCodes: OwnerStatusCode\[\] = \['WORKING', 'OUTSIDE', 'OFF_WORK', 'LEAVE'\]/);
+  assert.match(dashboard, /kpiStatusCodes\.map\(\(code\) => <KpiCard/);
   assert.doesNotMatch(dashboard, /status-donut|conic-gradient|role="img"/);
   assert.doesNotMatch(styles, /\.status-donut|\.status-chart-legend/);
-  assert.match(styles, /\.status-kpi-grid \{[^}]*repeat\(6, minmax\(0, 1fr\)\)/);
+  assert.match(styles, /\.status-kpi-grid \{[^}]*repeat\(5, minmax\(0, 1fr\)\)/);
   assert.match(styles, /\.kpi-card\.is-active/);
   assert.match(styles, /font-variant-numeric: tabular-nums/);
 });
@@ -70,6 +72,7 @@ test('Pass 02 크기 토큰과 Desktop·Tablet·Mobile 밀도 규칙을 유지�
   assert.match(styles, /@media \(max-width: 760px\)/);
   assert.match(styles, /html \{[\s\S]*?min-width: 0/);
   assert.match(styles, /\.status-kpi-grid \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+  assert.match(styles, /\.status-kpi-grid \.kpi-all \{ grid-column: 1 \/ -1; \}/);
   assert.match(styles, /\.employee-table-row \.updated-cell \{[^}]*grid-row: 3/);
   assert.doesNotMatch(styles, /\.employee-table-row > span:nth-child\(6\) \{ display: none/);
 });
