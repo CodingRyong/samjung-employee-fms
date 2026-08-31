@@ -1014,7 +1014,7 @@ a { color: inherit; text-decoration: none; }
 
   .owner-sidebar { display: none; }
   .owner-workspace { margin-left: 0; }
-  .owner-mobile-header { display: flex; min-height: 72px; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line-soft); background: #fff; }
+  .owner-mobile-header { display: flex; min-height: 72px; align-items: stretch; flex-direction: column; justify-content: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line-soft); background: #fff; }
   .owner-mobile-header .owner-brand { gap: 9px; }
   .owner-mobile-header .owner-brand-logo { width: 40px; height: 34px; }
   .owner-mobile-header .owner-brand-logo::before { width: 57px; height: 57px; }
@@ -1022,8 +1022,9 @@ a { color: inherit; text-decoration: none; }
   .owner-mobile-nav { display: flex; padding: 0 8px; border-bottom: 1px solid var(--line-soft); background: #fff; overflow-x: auto; }
   .owner-mobile-nav a { min-height: 52px; padding: 0 13px; border-bottom: 3px solid transparent; color: var(--muted); font-size: 13px; font-weight: 800; line-height: 52px; white-space: nowrap; }
   .owner-mobile-nav a.active { border-color: var(--ink); color: var(--ink); }
-  .owner-mobile-actions { gap: 5px; }
-  .owner-mobile-actions a, .owner-mobile-actions button { min-height: 44px; padding: 0 10px; font-size: 12px; }
+  .owner-mobile-actions { justify-content: flex-start; gap: 5px; overflow-x: auto; scrollbar-width: none; }
+  .owner-mobile-actions::-webkit-scrollbar { display: none; }
+  .owner-mobile-actions a, .owner-mobile-actions button { min-height: 44px; flex: 0 0 auto; padding: 0 12px; font-size: 12px; white-space: nowrap; }
 
   .owner-page { padding: 34px 16px 48px; }
   .owner-page.dashboard-page { padding-top: 28px; }
