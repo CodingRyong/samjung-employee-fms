@@ -28,7 +28,6 @@ const statusCodes: OwnerStatusCode[] = ['WORK', 'OUTSIDE', 'LEAVE', 'UNREGISTERE
 
 export function OwnerDashboard() {
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
-  const [dateLabel, setDateLabel] = useState('');
   const [refreshedAt, setRefreshedAt] = useState('');
   const [company, setCompany] = useState(0);
   const [statusFilter, setStatusFilter] = useState<OwnerStatusCode | 'ALL'>('ALL');
@@ -57,7 +56,6 @@ export function OwnerDashboard() {
 
   const applyDashboard = useCallback((data: DashboardData) => {
     setEmployees(data.employees);
-    setDateLabel(data.dateLabel);
     setRefreshedAt(data.refreshedAt);
     setSelected((current) => current ? data.employees.find((item) => item.id === current.id) ?? null : null);
     setLoadError('');
@@ -145,12 +143,14 @@ export function OwnerDashboard() {
   }
 
   return (
-    <main className="owner-page">
-      <header className="owner-page-head"><div><span>오늘 직원현황</span><h1>현재 직원 상태를 한눈에 확인하세요</h1><p>{dateLabel}</p></div><div className="refresh-note"><i />30초 자동 새로고침<strong>{refreshedAt || '--:--'} 갱신</strong><button onClick={() => void load()} type="button">지금 새로고침</button></div></header>
+    <main className="owner-page dashboard-page">
       {loadError && <div className="load-error" role="alert"><span>{loadError}</span><button onClick={() => void load()} type="button">다시 시도</button></div>}
-      <section className="company-filters" aria-label="회사 필터">{companies.map((item) => <button aria-pressed={company === item.id} className={company === item.id ? 'active' : ''} key={item.id} onClick={() => { setCompany(item.id); setStatusFilter('ALL'); }} type="button">{item.name}</button>)}</section>
+      <section className="dashboard-toolbar" aria-label="회사 선택 및 새로고침 상태">
+        <div className="company-filters dashboard-company-filters" aria-label="회사 필터">{companies.map((item) => <button aria-pressed={company === item.id} className={company === item.id ? 'active' : ''} key={item.id} onClick={() => { setCompany(item.id); setStatusFilter('ALL'); }} type="button">{item.name}</button>)}</div>
+        <div className="refresh-note"><span className="connection-status"><i />정상</span><span>30초 자동 새로고침</span><strong>{refreshedAt || '--:--'}</strong><button onClick={() => void load()} type="button">지금 새로고침</button></div>
+      </section>
       <section className="status-overview" aria-label="직원 상태 원형 그래프">
-        <header><div><span>오늘 상태 요약</span><h2>전체 직원 {counts.ALL}명</h2></div><button aria-pressed={statusFilter === 'ALL'} className={statusFilter === 'ALL' ? 'active' : ''} onClick={() => setStatusFilter('ALL')} type="button">전체 직원 보기</button></header>
+        <header><div><span>오늘 상태 요약</span><h2>전체 직원 {counts.ALL}명</h2></div></header>
         <div className="status-overview-body">
           <div aria-label={`전체 ${counts.ALL}명 중 출근 ${counts.WORK}명, 외근 ${counts.OUTSIDE}명, 휴가 ${counts.LEAVE}명, 미등록 ${counts.UNREGISTERED}명`} className="status-donut" role="img" style={chart.style}><div><strong>{counts.ALL}</strong><span>전체 직원</span></div></div>
           <div className="status-chart-legend">{statusCodes.map((code) => <button aria-pressed={statusFilter === code} className={`${statusFilter === code ? 'active' : ''} legend-${code.toLowerCase()}`} key={code} onClick={() => setStatusFilter(code)} type="button"><i /><span>{STATUS_LABELS[code]}</span><strong>{counts[code]}<small>명</small></strong><em>{chart.percent(code)}%</em></button>)}</div>
