@@ -1,7 +1,7 @@
 'use client';
 
+/* eslint-disable @next/next/no-html-link-for-pages -- Vinext client links fail in the Sites runtime, so a full document navigation is intentional. */
 import { useState } from 'react';
-import Link from 'next/link';
 import { FmsCampaign } from '@/app/components/FmsCampaign';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, PASSWORD_REQUIREMENTS } from '@/app/lib/password-policy';
 
@@ -54,7 +54,7 @@ export function ChangePasswordForm({ forced, userName }: { forced: boolean; user
           {error && <p className="form-error" role="alert">{error}</p>}
           <button disabled={saving} type="submit">{saving ? '변경 중…' : '비밀번호 변경'}</button>
         </form>
-        {!forced && <Link className="back-link" href="/">이전 화면으로 돌아가기</Link>}
+        {!forced && <a className="back-link" href="/">이전 화면으로 돌아가기</a>}
       </section>
     </main>
   );
