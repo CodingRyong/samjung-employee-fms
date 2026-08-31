@@ -87,6 +87,12 @@ test('OWNER 모달은 페이지 애니메이션에 갇히지 않고 현재 화�
   assert.match(contentEnter, /to \{ opacity: 1; transform: none; \}/);
   assert.doesNotMatch(contentEnter, /to \{[^}]*translateY\(0\)/);
 
+  const ownerPageRule = styles.match(/\.owner-page \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(ownerPageRule, /animation: fms-content-enter var\(--motion-page\) var\(--motion-ease\)/);
+  assert.doesNotMatch(ownerPageRule, /animation:[^;]*\bboth\b/);
+  const employeeShellRule = styles.match(/\.employee-shell \{([^}]*)\}/)?.[1] ?? '';
+  assert.doesNotMatch(employeeShellRule, /animation:[^;]*\bboth\b/);
+
   const backdropRule = styles.match(/\.modal-backdrop \{([^}]*)\}/)?.[1] ?? '';
   assert.match(backdropRule, /position: fixed/);
   assert.match(backdropRule, /height: 100vh/);

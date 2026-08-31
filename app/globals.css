@@ -645,7 +645,7 @@ a { color: inherit; text-decoration: none; }
 
 /* Employee mobile-first */
 .employee-page { min-height: 100svh; padding: 28px 20px 48px; background: #fff; }
-.employee-shell { width: min(100%, 880px); margin: 0 auto; animation: fms-content-enter var(--motion-page) var(--motion-ease) both; }
+.employee-shell { width: min(100%, 880px); margin: 0 auto; animation: fms-content-enter var(--motion-page) var(--motion-ease); }
 
 .employee-brand {
   display: flex;
@@ -803,7 +803,7 @@ a { color: inherit; text-decoration: none; }
 .owner-workspace { min-height: 100svh; margin-left: var(--sidebar-width); }
 .owner-mobile-header, .owner-mobile-nav { display: none; }
 
-.owner-page { width: min(100%, var(--content-max)); margin: 0 auto; padding: 52px 48px 72px; animation: fms-content-enter var(--motion-page) var(--motion-ease) both; }
+.owner-page { width: min(100%, var(--content-max)); margin: 0 auto; padding: 52px 48px 72px; animation: fms-content-enter var(--motion-page) var(--motion-ease); }
 .owner-page.dashboard-page { padding-top: 32px; }
 .owner-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 32px; margin-bottom: 34px; }
 .owner-page-head > div:first-child > span { color: var(--ink); font-size: 13px; font-weight: 900; letter-spacing: .12em; }
