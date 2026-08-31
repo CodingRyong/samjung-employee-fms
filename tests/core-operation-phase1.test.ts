@@ -5,11 +5,17 @@ import test from 'node:test';
 import { workStatusFromEvent } from '../app/lib/fms-domain.ts';
 
 const migration = readFileSync(new URL('../drizzle/0005_loud_mentor.sql', import.meta.url), 'utf8');
+const runtimeSource = readFileSync(new URL('../db/simple-service.ts', import.meta.url), 'utf8');
+const runtimeTriggerSql = [...runtimeSource.matchAll(
+  /db\.prepare\(`(CREATE TRIGGER IF NOT EXISTS[\s\S]*?)`\),/g,
+)].map((match) => match[1]);
 
 function applyMigration(db: DatabaseSync) {
   for (const statement of migration.split(/\s*--> statement-breakpoint\s*/)) {
     if (statement.trim()) db.exec(statement);
   }
+  assert.equal(runtimeTriggerSql.length, 13);
+  for (const statement of runtimeTriggerSql) db.exec(statement);
 }
 
 function setupLegacyDatabase() {
