@@ -352,10 +352,41 @@ export const fmsSessions = sqliteTable('fms_sessions', {
   userId: integer('user_id').notNull().references(() => fmsUsers.id),
   expiresAt: text('expires_at').notNull(),
   createdAt: text('created_at').notNull(),
-}, (table) => [index('idx_fms_sessions_user').on(table.userId)]);
+}, (table) => [
+  index('idx_fms_sessions_user').on(table.userId),
+  index('idx_fms_sessions_expires').on(table.expiresAt),
+]);
 
 export const fmsLoginFailures = sqliteTable('fms_login_failures', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   keyHash: text('key_hash').notNull(),
   failedAt: integer('failed_at').notNull(),
-}, (table) => [index('idx_fms_login_failures_key_time').on(table.keyHash, table.failedAt)]);
+}, (table) => [
+  index('idx_fms_login_failures_key_time').on(table.keyHash, table.failedAt),
+  index('idx_fms_login_failures_failed_at').on(table.failedAt),
+]);
+
+export const fmsRequestLimits = sqliteTable('fms_request_limits', {
+  keyHash: text('key_hash').notNull(),
+  windowStart: integer('window_start').notNull(),
+  requestCount: integer('request_count').notNull().default(0),
+  updatedAt: integer('updated_at').notNull(),
+}, (table) => [
+  uniqueIndex('idx_fms_request_limits_bucket').on(table.keyHash, table.windowStart),
+  index('idx_fms_request_limits_updated').on(table.updatedAt),
+]);
+
+export const fmsSystemState = sqliteTable('fms_system_state', {
+  id: integer('id').primaryKey(),
+  schemaVersion: integer('schema_version').notNull(),
+  triggerVersion: integer('trigger_version').notNull().default(0),
+  migrationStatus: text('migration_status', { enum: ['MIGRATING', 'READY', 'FAILED'] }).notNull(),
+  maintenanceMode: integer('maintenance_mode', { mode: 'boolean' }).notNull().default(false),
+  lastActivatedRelease: text('last_activated_release'),
+  lastMigrationAt: text('last_migration_at'),
+  lastSuccessfulBackupAt: text('last_successful_backup_at'),
+  lastBackupStatus: text('last_backup_status'),
+  lastRestoreTestAt: text('last_restore_test_at'),
+  lastRestoreTestStatus: text('last_restore_test_status'),
+  updatedAt: text('updated_at').notNull(),
+});

@@ -5,7 +5,12 @@ import {
 } from '@/db/simple-service';
 
 export const SESSION_COOKIE = 'samjung_fms_session';
-const SESSION_DAYS = 7;
+
+const SESSION_POLICIES: Record<AppRole, { durationMs: number; maxActive: number }> = {
+  EMPLOYEE: { durationMs: 7 * 24 * 60 * 60 * 1000, maxActive: 5 },
+  ORG_ADMIN: { durationMs: 12 * 60 * 60 * 1000, maxActive: 3 },
+  PLATFORM_ADMIN: { durationMs: 8 * 60 * 60 * 1000, maxActive: 2 },
+};
 
 export function homeForRole(role: AppRole) {
   if (role === 'PLATFORM_ADMIN') return '/platform';
@@ -13,30 +18,50 @@ export function homeForRole(role: AppRole) {
   return '/today';
 }
 
-export async function createAppSession(userId: number) {
-  await ensureSimpleDatabase();
+async function sessionMaterial(role: AppRole) {
+  const policy = SESSION_POLICIES[role];
   const token = randomToken();
   const tokenHash = await hashSessionToken(token);
   const now = new Date();
-  const expires = new Date(now.getTime() + SESSION_DAYS * 24 * 60 * 60 * 1000);
-  await getSimpleD1().prepare('INSERT INTO fms_sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
-    .bind(tokenHash, userId, expires.toISOString(), now.toISOString()).run();
-  return { token, expires };
+  const expires = new Date(now.getTime() + policy.durationMs);
+  return { token, tokenHash, now, expires, policy };
 }
 
-export async function replaceAppSessions(userId: number) {
+export async function createAppSession(userId: number, role: AppRole) {
   await ensureSimpleDatabase();
-  const token = randomToken();
-  const tokenHash = await hashSessionToken(token);
-  const now = new Date();
-  const expires = new Date(now.getTime() + SESSION_DAYS * 24 * 60 * 60 * 1000);
+  const material = await sessionMaterial(role);
   const db = getSimpleD1();
   await db.batch([
-    db.prepare('DELETE FROM fms_sessions WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM fms_sessions WHERE expires_at <= ?').bind(material.now.toISOString()),
     db.prepare('INSERT INTO fms_sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
-      .bind(tokenHash, userId, expires.toISOString(), now.toISOString()),
+      .bind(material.tokenHash, userId, material.expires.toISOString(), material.now.toISOString()),
+    db.prepare(`DELETE FROM fms_sessions WHERE user_id = ? AND token_hash != ? AND token_hash NOT IN (
+      SELECT token_hash FROM fms_sessions WHERE user_id = ? AND token_hash != ?
+      ORDER BY created_at DESC, token_hash DESC LIMIT ?
+    )`).bind(
+      userId, material.tokenHash, userId, material.tokenHash, material.policy.maxActive - 1,
+    ),
   ]);
-  return { token, expires };
+  return { token: material.token, expires: material.expires };
+}
+
+export async function replacePasswordAndAppSession(
+  user: AppUser,
+  credentials: { hash: string; salt: string },
+) {
+  await ensureSimpleDatabase();
+  const material = await sessionMaterial(user.role);
+  const db = getSimpleD1();
+  await db.batch([
+    db.prepare(`UPDATE fms_users
+      SET password_hash = ?, password_salt = ?, must_change_password = 0, updated_at = ? WHERE id = ?`)
+      .bind(credentials.hash, credentials.salt, material.now.toISOString(), user.id),
+    db.prepare('DELETE FROM fms_sessions WHERE user_id = ?').bind(user.id),
+    db.prepare('INSERT INTO fms_sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+      .bind(material.tokenHash, user.id, material.expires.toISOString(), material.now.toISOString()),
+    db.prepare('DELETE FROM fms_sessions WHERE expires_at <= ?').bind(material.now.toISOString()),
+  ]);
+  return { token: material.token, expires: material.expires };
 }
 
 export async function getCurrentAppUser(): Promise<AppUser | null> {
@@ -55,9 +80,6 @@ export async function getCurrentAppUser(): Promise<AppUser | null> {
     WHERE s.token_hash = ? AND s.expires_at > ? AND u.is_active = 1 AND u.deleted_at IS NULL
       AND (u.role = 'PLATFORM_ADMIN' OR (o.status = 'ACTIVE' AND c.status = 'ACTIVE'))`)
     .bind(tokenHash, new Date().toISOString()).first<Record<string, unknown>>();
-  if (!row) {
-    await getSimpleD1().prepare('DELETE FROM fms_sessions WHERE token_hash = ?').bind(tokenHash).run();
-  }
   return row ? userFromRow(row) : null;
 }
 

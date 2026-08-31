@@ -11,6 +11,7 @@ import {
   type WorkStatusCode,
 } from '@/app/lib/fms-domain';
 import { RECORD_HEALTH_LABELS, summarizeAttendanceDay } from '@/app/lib/attendance-summary';
+import { operationalLog, safeErrorType } from '@/app/lib/operational-log';
 import {
   ensureSimpleDatabase,
   getSimpleD1,
@@ -88,7 +89,7 @@ export function operationErrorResponse(error: unknown) {
   if (message.includes('_IMMUTABLE')) return { status: 409, error: '이미 기록된 원본은 변경할 수 없습니다.' };
   if (message.includes('AUDIT_REQUEST_KEY_CONFLICT')) return { status: 409, error: '요청 식별자가 이미 사용되었습니다.' };
   if (message.includes('UNIQUE constraint failed')) return { status: 409, error: '같은 요청이 이미 처리되었습니다.' };
-  console.error('FMS operation failed', error);
+  operationalLog('error', 'operation.unexpected_failure', { errorType: safeErrorType(error) });
   return { status: 500, error: '처리 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.' };
 }
 
@@ -222,11 +223,18 @@ async function employeeRequestAlreadyHandled(
   userId: number,
   input: EmployeeActionInput,
 ) {
-  const event = await db.prepare(`SELECT employee_id, event_type FROM employee_status_events
+  const event = await db.prepare(`SELECT employee_id, event_type, site_name, expected_end_time
+    FROM employee_status_events
     WHERE organization_id = ? AND request_key = ?`)
-    .bind(organizationId, input.requestKey).first<{ employee_id: number; event_type: string }>();
+    .bind(organizationId, input.requestKey).first<{
+      employee_id: number; event_type: string; site_name: string | null; expected_end_time: string | null;
+    }>();
   if (event) {
-    if (Number(event.employee_id) === userId && event.event_type === input.action) return true;
+    if (Number(event.employee_id) === userId && event.event_type === input.action) {
+      if (input.action !== 'OUTSIDE_START') return true;
+      const outside = outsideInput(input);
+      if (event.site_name === outside.siteName && event.expected_end_time === outside.expectedEndTime) return true;
+    }
     throw new OperationError('요청 식별자가 이미 사용되었습니다.', 409);
   }
   const leave = await db.prepare(`SELECT employee_id FROM employee_leaves
@@ -235,6 +243,14 @@ async function employeeRequestAlreadyHandled(
   if (!leave) return false;
   if (Number(leave.employee_id) === userId && input.action === 'LEAVE_FULL_DAY') return true;
   throw new OperationError('요청 식별자가 이미 사용되었습니다.', 409);
+}
+
+export async function replayEmployeeAction(user: AppUser, input: EmployeeActionInput) {
+  await ensureSimpleDatabase();
+  const handled = await employeeRequestAlreadyHandled(
+    getSimpleD1(), user.organizationId, user.id, input,
+  );
+  return handled ? getEmployeeToday(user) : null;
 }
 
 export async function applyEmployeeAction(user: AppUser, input: EmployeeActionInput) {

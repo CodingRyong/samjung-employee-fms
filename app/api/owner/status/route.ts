@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireOrgAdmin } from '@/app/lib/authorization';
 import { isRequestKey, normalizeAdminReason, normalizeStatusInput } from '@/app/lib/fms-domain';
+import { enforceMutationRateLimit } from '@/app/lib/mutation-rate-limit';
 import { validateMutationRequest } from '@/app/lib/request-security';
 import { correctEmployeeStatus, operationErrorResponse } from '@/db/fms-operations';
 
@@ -9,6 +10,8 @@ export async function POST(request: Request) {
   if (requestIssue) return NextResponse.json({ error: requestIssue.error }, { status: requestIssue.status });
   const auth = await requireOrgAdmin();
   if (auth.response) return auth.response;
+  const limited = await enforceMutationRateLimit(auth.user, 'admin:operations');
+  if (limited) return limited;
 
   const body = await request.json().catch(() => null) as {
     employeeId?: number;

@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { APP_VERSION } from '@/app/lib/app-version';
 import type { EmployeeAction, OwnerStatusCode } from '@/app/lib/fms-domain';
+import { connectionAwareMessage } from '@/app/lib/network-ux';
 import { useAccessibleDialog } from '@/app/lib/useAccessibleDialog';
 import { useDialogPresence } from '@/app/lib/useDialogPresence';
 import type { AppUser } from '@/db/simple-service';
@@ -125,7 +127,8 @@ export function EmployeeToday({ initialUser }: { initialUser: AppUser }) {
         if (!cancelled && data) applyToday(data);
       })
       .catch((requestError: unknown) => {
-        if (!cancelled) setError(requestError instanceof Error ? requestError.message : '오늘 상태를 불러오지 못했습니다.');
+        if (!cancelled) setError(connectionAwareMessage(navigator.onLine,
+          requestError instanceof Error ? requestError.message : '오늘 상태를 불러오지 못했습니다.'));
       });
     return () => { cancelled = true; };
   }, [applyToday, requestToday]);
@@ -162,7 +165,8 @@ export function EmployeeToday({ initialUser }: { initialUser: AppUser }) {
       setRequestKey('');
       setSiteName('');
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : '상태를 변경하지 못했습니다. 다시 시도해 주세요.');
+      setError(connectionAwareMessage(navigator.onLine,
+        requestError instanceof Error ? requestError.message : '상태를 변경하지 못했습니다. 다시 시도해 주세요.'));
     } finally {
       setSaving(false);
     }
@@ -215,6 +219,7 @@ export function EmployeeToday({ initialUser }: { initialUser: AppUser }) {
 
         {!dialogPresence.mounted && error && <p className="form-error page-error" role="alert">{error}</p>}
         <div className="employee-account-links"><a href="/change-password">비밀번호 변경</a><button className="logout-button" onClick={logout} type="button">로그아웃</button></div>
+        <small className="app-version employee-version">삼정 FMS {APP_VERSION}</small>
       </section>
 
       {dialogKind && <div className="modal-backdrop" data-state={dialogPresence.state} onMouseDown={(event) => {

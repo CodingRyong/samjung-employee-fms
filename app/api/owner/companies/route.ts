@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireOrgAdmin } from '@/app/lib/authorization';
 import { isRequestKey, normalizeAdminReason } from '@/app/lib/fms-domain';
+import { enforceMutationRateLimit } from '@/app/lib/mutation-rate-limit';
 import { validateMutationRequest } from '@/app/lib/request-security';
 import { auditStatement, operationErrorResponse } from '@/db/fms-operations';
 import { ensureSimpleDatabase, getSimpleD1 } from '@/db/simple-service';
@@ -30,6 +31,8 @@ export async function POST(request: Request) {
   if (issue) return NextResponse.json({ error: issue.error }, { status: issue.status });
   const auth = await requireOrgAdmin();
   if (auth.response) return auth.response;
+  const limited = await enforceMutationRateLimit(auth.user, 'admin:directory');
+  if (limited) return limited;
   const body = await request.json().catch(() => null) as {
     name?: string; code?: string; requestKey?: unknown;
   } | null;
@@ -73,6 +76,8 @@ export async function PATCH(request: Request) {
   if (issue) return NextResponse.json({ error: issue.error }, { status: issue.status });
   const auth = await requireOrgAdmin();
   if (auth.response) return auth.response;
+  const limited = await enforceMutationRateLimit(auth.user, 'admin:directory');
+  if (limited) return limited;
   const body = await request.json().catch(() => null) as {
     id?: number; name?: string; status?: string; reason?: unknown; requestKey?: unknown;
   } | null;

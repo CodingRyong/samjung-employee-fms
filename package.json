@@ -1,6 +1,6 @@
 {
   "name": "sites-project",
-  "version": "0.1.0",
+  "version": "0.9.0-internal.0",
   "private": true,
   "engines": {
     "node": ">=22.13.0"
@@ -8,12 +8,14 @@
   "scripts": {
     "dev": "vinext dev",
     "build": "vinext build",
-    "start": "vinext start",
+    "start": "node scripts/start-internal.mjs",
+    "typecheck": "tsc --noEmit",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:integration": "npm run build && node --test tests/commercial-phase2-http.test.mjs",
     "test:coverage": "node --experimental-strip-types --test --experimental-test-coverage tests/*.test.ts",
-    "db:generate": "drizzle-kit generate"
+    "db:generate": "drizzle-kit generate",
+    "verify:internal": "npm run typecheck && npm run lint && npm test && npm run test:integration"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",

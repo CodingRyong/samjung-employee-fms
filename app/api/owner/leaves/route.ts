@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireOrgAdmin } from '@/app/lib/authorization';
 import { isRequestKey, normalizeAdminReason } from '@/app/lib/fms-domain';
+import { enforceMutationRateLimit } from '@/app/lib/mutation-rate-limit';
 import { validateMutationRequest } from '@/app/lib/request-security';
 import { applyLeaveMutation, listOwnerLeaves } from '@/db/admin-operations';
 import { operationErrorResponse } from '@/db/fms-operations';
@@ -37,6 +38,8 @@ async function mutate(request: Request, action: 'REGISTER' | 'UPDATE' | 'CANCEL'
   if (requestIssue) return NextResponse.json({ error: requestIssue.error }, { status: requestIssue.status });
   const auth = await requireOrgAdmin();
   if (auth.response) return auth.response;
+  const limited = await enforceMutationRateLimit(auth.user, 'admin:operations');
+  if (limited) return limited;
   const body = await request.json().catch(() => null) as Record<string, unknown> | null;
   const reason = normalizeAdminReason(body?.reason ?? (action === 'REGISTER' ? body?.memo : null));
   if (!reason || !isRequestKey(body?.requestKey)) {

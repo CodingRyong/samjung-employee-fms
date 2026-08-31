@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireOrgAdmin } from '@/app/lib/authorization';
 import { isRequestKey, normalizeAdminReason } from '@/app/lib/fms-domain';
+import { enforceMutationRateLimit } from '@/app/lib/mutation-rate-limit';
 import { validateNewPassword } from '@/app/lib/password-policy';
 import { validateMutationRequest } from '@/app/lib/request-security';
 import {
@@ -119,6 +120,8 @@ export async function POST(request: Request) {
   if (issueResponse) return issueResponse;
   const auth = await ownerOrResponse();
   if (auth.response) return auth.response;
+  const limited = await enforceMutationRateLimit(auth.user, 'admin:directory');
+  if (limited) return limited;
   const body = await request.json().catch(() => null) as {
     name?: string; loginId?: string; password?: string; companyId?: number;
     isActive?: boolean; requestKey?: unknown;
@@ -170,6 +173,8 @@ export async function PATCH(request: Request) {
   if (issueResponse) return issueResponse;
   const auth = await ownerOrResponse();
   if (auth.response) return auth.response;
+  const limited = await enforceMutationRateLimit(auth.user, 'admin:directory');
+  if (limited) return limited;
   const body = await request.json().catch(() => null) as {
     id?: number; name?: string; loginId?: string; password?: string; companyId?: number;
     isActive?: boolean; reason?: unknown; requestKey?: unknown;
@@ -248,6 +253,8 @@ export async function DELETE(request: Request) {
   if (issueResponse) return issueResponse;
   const auth = await ownerOrResponse();
   if (auth.response) return auth.response;
+  const limited = await enforceMutationRateLimit(auth.user, 'admin:directory');
+  if (limited) return limited;
   const body = await request.json().catch(() => null) as {
     id?: number; reason?: unknown; requestKey?: unknown;
   } | null;

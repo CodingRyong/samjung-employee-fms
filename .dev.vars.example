@@ -1,1 +1,3 @@
 FMS_OWNER_PASSWORD=replace-with-a-strong-owner-password
+FMS_TRUSTED_HOSTS=localhost:3000,127.0.0.1:3000
+FMS_APP_ENVIRONMENT=development

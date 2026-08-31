@@ -34,7 +34,15 @@ test('기업용 FMS 문구와 간결한 도움말을 사용한다', () => {
 });
 
 test('로그인 요청 중복 방지와 짧은 성공 전환을 제공한다', () => {
-  assert.match(loginForm, /if \(credentialsMissing \|\| loading\) return/);
+  assert.match(loginForm, /new FormData\(event\.currentTarget\)/);
+  assert.match(loginForm, /matches\('\:-webkit-autofill'\)/);
+  assert.match(loginForm, /onAnimationStart=\{\(event\) => detectLateAutofill\('loginId', event\)\}/);
+  assert.match(styles, /@keyframes fms-autofill-detected/);
+  assert.match(loginForm, /!loginId\.trim\(\) && !autofilled\.loginId/);
+  assert.match(loginForm, /!password && !autofilled\.password/);
+  assert.match(loginForm, /if \(!submittedLoginId\.trim\(\) \|\| !submittedPassword \|\| loading\) return/);
+  assert.match(loginForm, /window\.setTimeout\(syncAutofill, delay\)/);
+  assert.match(loginForm, /disabled=\{loading \|\| credentialsMissing\}/);
   assert.match(loginForm, /aria-busy=\{loading\}/);
   assert.match(loginForm, /로그인 중…/);
   assert.match(loginForm, /prefers-reduced-motion: reduce/);

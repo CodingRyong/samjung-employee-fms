@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { validateNewPassword } from '@/app/lib/password-policy';
+import { enforceMutationRateLimit } from '@/app/lib/mutation-rate-limit';
 import { validateMutationRequest } from '@/app/lib/request-security';
 import {
-  appSessionCookieOptions, getCurrentAppUser, homeForRole, replaceAppSessions, SESSION_COOKIE,
+  appSessionCookieOptions, getCurrentAppUser, homeForRole, replacePasswordAndAppSession, SESSION_COOKIE,
 } from '@/app/lib/session';
 import {
   createPassword, ensureSimpleDatabase, getSimpleD1, verifyPassword,
@@ -14,6 +15,8 @@ export async function POST(request: Request) {
 
   const user = await getCurrentAppUser();
   if (!user) return NextResponse.json({ error: '로그인이 필요합니다.' }, { status: 401 });
+  const limited = await enforceMutationRateLimit(user, 'auth:password-change');
+  if (limited) return limited;
   const body = await request.json().catch(() => null) as { currentPassword?: string; newPassword?: string } | null;
   const currentPassword = body?.currentPassword ?? '';
   const newPassword = body?.newPassword ?? '';
@@ -33,10 +36,7 @@ export async function POST(request: Request) {
   }
 
   const credentials = await createPassword(newPassword);
-  await getSimpleD1().prepare(`UPDATE fms_users
-    SET password_hash = ?, password_salt = ?, must_change_password = 0, updated_at = ? WHERE id = ?`)
-    .bind(credentials.hash, credentials.salt, new Date().toISOString(), user.id).run();
-  const session = await replaceAppSessions(user.id);
+  const session = await replacePasswordAndAppSession(user, credentials);
   const redirectTo = homeForRole(user.role);
   const response = NextResponse.json({ redirectTo });
   response.cookies.set(SESSION_COOKIE, session.token, appSessionCookieOptions(session.expires));

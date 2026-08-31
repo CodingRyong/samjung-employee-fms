@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requirePlatformAdmin } from '@/app/lib/authorization';
 import { isRequestKey, normalizeAdminReason } from '@/app/lib/fms-domain';
+import { enforceMutationRateLimit } from '@/app/lib/mutation-rate-limit';
 import { validateMutationRequest } from '@/app/lib/request-security';
 import { operationErrorResponse } from '@/db/fms-operations';
 import {
@@ -30,6 +31,8 @@ export async function POST(request: Request) {
   if (requestIssue) return NextResponse.json({ error: requestIssue.error }, { status: requestIssue.status });
   const auth = await requirePlatformAdmin();
   if (auth.response) return auth.response;
+  const limited = await enforceMutationRateLimit(auth.user, 'platform:organizations');
+  if (limited) return limited;
   const body = await request.json().catch(() => null) as {
     name?: string; slug?: string; timezone?: string; companyName?: string;
     adminName?: string; adminLoginId?: string; adminPassword?: string; requestKey?: unknown;
@@ -56,6 +59,8 @@ export async function PATCH(request: Request) {
   if (requestIssue) return NextResponse.json({ error: requestIssue.error }, { status: requestIssue.status });
   const auth = await requirePlatformAdmin();
   if (auth.response) return auth.response;
+  const limited = await enforceMutationRateLimit(auth.user, 'platform:organizations');
+  if (limited) return limited;
   const body = await request.json().catch(() => null) as {
     id?: number; status?: string; reason?: unknown; requestKey?: unknown;
   } | null;

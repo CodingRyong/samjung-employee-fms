@@ -1,4 +1,7 @@
 import { env } from 'cloudflare:workers';
+import {
+  APP_VERSION, REQUIRED_SCHEMA_VERSION, REQUIRED_TRIGGER_VERSION,
+} from '@/app/lib/app-version';
 import { validateNewPassword } from '@/app/lib/password-policy';
 
 export type { DailyStatusCode } from '@/app/lib/fms-domain';
@@ -29,6 +32,40 @@ const samjungCompanies = [
 ] as const;
 
 let initializationPromise: Promise<void> | null = null;
+
+export const EXPECTED_INTEGRITY_TRIGGERS = [
+  'daily_status_history_validate_tenant_v1',
+  'daily_statuses_protect_tenant_v1',
+  'daily_statuses_validate_tenant_v1',
+  'employee_leaves_cancel_immutable',
+  'employee_leaves_no_delete',
+  'employee_leaves_protect_identity',
+  'employee_leaves_protect_tenant_v1',
+  'employee_leaves_validate_employee',
+  'employee_leaves_validate_target_v2',
+  'employee_leaves_validate_tenant_v2',
+  'employee_status_events_no_delete',
+  'employee_status_events_no_update',
+  'employee_status_events_validate_admin_basis_v2',
+  'employee_status_events_validate_employee',
+  'employee_status_events_validate_target_v2',
+  'employee_status_events_validate_tenant_v2',
+  'fms_audit_logs_no_delete',
+  'fms_audit_logs_no_update',
+  'fms_audit_logs_validate_leave_basis_v2',
+  'fms_audit_logs_validate_tenant_v1',
+  'fms_companies_no_delete_v1',
+  'fms_companies_protect_tenant_v1',
+  'fms_companies_validate_tenant_v1',
+  'fms_organizations_no_delete_v1',
+  'fms_organizations_validate_status_update_v1',
+  'fms_organizations_validate_status_v1',
+  'fms_owner_company_access_protect_tenant_v1',
+  'fms_owner_company_access_validate_tenant_v1',
+  'fms_users_no_delete_v1',
+  'fms_users_protect_tenant_v1',
+  'fms_users_validate_tenant_v1',
+] as const;
 
 export function getSimpleD1(): D1Database {
   if (!env.DB) throw new Error('D1 binding DB is unavailable');
@@ -64,8 +101,67 @@ export async function ensureSimpleDatabase() {
   return initializationPromise;
 }
 
+export async function getProductionDatabaseReadiness() {
+  const placeholders = EXPECTED_INTEGRITY_TRIGGERS.map(() => '?').join(',');
+  const row = await getSimpleD1().prepare(`SELECT schema_version, trigger_version, migration_status,
+      maintenance_mode, last_activated_release, last_successful_backup_at, last_backup_status,
+      last_restore_test_at, last_restore_test_status,
+      (SELECT COUNT(*) FROM sqlite_schema WHERE type = 'trigger' AND name IN (${placeholders}))
+        AS installed_trigger_count
+    FROM fms_system_state WHERE id = 1`)
+    .bind(...EXPECTED_INTEGRITY_TRIGGERS).first<Record<string, unknown>>();
+  const ready = Boolean(row)
+    && Number(row?.schema_version) >= REQUIRED_SCHEMA_VERSION
+    && Number(row?.trigger_version) >= REQUIRED_TRIGGER_VERSION
+    && row?.migration_status === 'READY'
+    && !Boolean(row?.maintenance_mode)
+    && Number(row?.installed_trigger_count) === EXPECTED_INTEGRITY_TRIGGERS.length;
+  return {
+    ready,
+    schemaVersion: Number(row?.schema_version ?? 0),
+    triggerVersion: Number(row?.trigger_version ?? 0),
+    migrationStatus: String(row?.migration_status ?? 'MISSING'),
+    maintenanceMode: Boolean(row?.maintenance_mode),
+    installedTriggerCount: Number(row?.installed_trigger_count ?? 0),
+    lastActivatedRelease: row?.last_activated_release ? String(row.last_activated_release) : null,
+    lastSuccessfulBackupAt: row?.last_successful_backup_at ? String(row.last_successful_backup_at) : null,
+    lastBackupStatus: row?.last_backup_status ? String(row.last_backup_status) : null,
+    lastRestoreTestAt: row?.last_restore_test_at ? String(row.last_restore_test_at) : null,
+    lastRestoreTestStatus: row?.last_restore_test_status ? String(row.last_restore_test_status) : null,
+  };
+}
+
 async function initializeSimpleDatabase() {
   const db = getSimpleD1();
+  const managedProduction = process.env.NODE_ENV === 'production'
+    && env.FMS_APP_ENVIRONMENT !== 'local-production';
+  if (managedProduction) {
+    let readiness: Awaited<ReturnType<typeof getProductionDatabaseReadiness>>;
+    try {
+      readiness = await getProductionDatabaseReadiness();
+    } catch {
+      throw new Error('PRODUCTION_DATABASE_MIGRATION_REQUIRED');
+    }
+    if (readiness.ready) return;
+    const canPromoteMigration = readiness.schemaVersion === REQUIRED_SCHEMA_VERSION
+      && readiness.triggerVersion === 0
+      && readiness.migrationStatus === 'MIGRATING'
+      && !readiness.maintenanceMode
+      && readiness.installedTriggerCount === EXPECTED_INTEGRITY_TRIGGERS.length;
+    if (!canPromoteMigration) {
+      throw new Error('PRODUCTION_DATABASE_NOT_READY');
+    }
+    const now = new Date().toISOString();
+    await db.prepare(`UPDATE fms_system_state SET trigger_version = ?, migration_status = 'READY',
+        last_activated_release = ?, last_migration_at = ?, updated_at = ?
+      WHERE id = 1 AND schema_version = ? AND trigger_version = 0
+        AND migration_status = 'MIGRATING' AND maintenance_mode = 0`)
+      .bind(REQUIRED_TRIGGER_VERSION, APP_VERSION, now, now, REQUIRED_SCHEMA_VERSION).run();
+    if (!(await getProductionDatabaseReadiness()).ready) {
+      throw new Error('PRODUCTION_DATABASE_ACTIVATION_FAILED');
+    }
+    return;
+  }
   await db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS fms_organizations (
       id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE,
@@ -164,6 +260,19 @@ async function initializeSimpleDatabase() {
     db.prepare(`CREATE TABLE IF NOT EXISTS fms_login_failures (
       id INTEGER PRIMARY KEY AUTOINCREMENT, key_hash TEXT NOT NULL, failed_at INTEGER NOT NULL
     )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS fms_request_limits (
+      key_hash TEXT NOT NULL, window_start INTEGER NOT NULL, request_count INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL, PRIMARY KEY(key_hash, window_start)
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS fms_system_state (
+      id INTEGER PRIMARY KEY CHECK(id = 1), schema_version INTEGER NOT NULL,
+      trigger_version INTEGER NOT NULL DEFAULT 0,
+      migration_status TEXT NOT NULL CHECK(migration_status IN ('MIGRATING','READY','FAILED')),
+      maintenance_mode INTEGER NOT NULL DEFAULT 0 CHECK(maintenance_mode IN (0,1)),
+      last_activated_release TEXT, last_migration_at TEXT, last_successful_backup_at TEXT,
+      last_backup_status TEXT, last_restore_test_at TEXT, last_restore_test_status TEXT,
+      updated_at TEXT NOT NULL
+    )`),
   ]);
 
   await ensureColumn(db, 'fms_companies', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
@@ -233,7 +342,11 @@ async function initializeSimpleDatabase() {
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_org_action_created ON fms_audit_logs(organization_id, action, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_org_target_created ON fms_audit_logs(organization_id, target_type, target_id, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_sessions_user ON fms_sessions(user_id)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_sessions_expires ON fms_sessions(expires_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_login_failures_key_time ON fms_login_failures(key_hash, failed_at)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_login_failures_failed_at ON fms_login_failures(failed_at)'),
+    db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_fms_request_limits_bucket ON fms_request_limits(key_hash, window_start)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_request_limits_updated ON fms_request_limits(updated_at)'),
   ]);
 
   await db.batch([
@@ -624,6 +737,15 @@ async function initializeSimpleDatabase() {
       '{"organization":"삼정","status":"ACTIVE"}', '상용 Phase 2 조직 이관', ?
     FROM fms_users u WHERE u.role = 'PLATFORM_ADMIN' ORDER BY u.id LIMIT 1`)
     .bind(SAMJUNG_ORGANIZATION_ID, SAMJUNG_ORGANIZATION_ID, now).run();
+  await db.prepare(`INSERT INTO fms_system_state
+      (id, schema_version, trigger_version, migration_status, maintenance_mode,
+        last_activated_release, last_migration_at, updated_at)
+    VALUES (1, ?, ?, 'READY', 0, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET schema_version = excluded.schema_version,
+      trigger_version = excluded.trigger_version, migration_status = 'READY',
+      last_activated_release = excluded.last_activated_release,
+      last_migration_at = excluded.last_migration_at, updated_at = excluded.updated_at`)
+    .bind(REQUIRED_SCHEMA_VERSION, REQUIRED_TRIGGER_VERSION, APP_VERSION, now, now).run();
 }
 
 async function ensureColumn(db: D1Database, table: string, column: string, definition: string) {

@@ -5,7 +5,7 @@ import test from 'node:test';
 import { strFromU8, unzipSync } from 'fflate';
 import { Miniflare } from 'miniflare';
 
-const ORIGIN = 'http://localhost';
+const ORIGIN = 'http://127.0.0.1:3000';
 
 function builtServerModules() {
   const root = path.resolve('dist/server');
@@ -24,8 +24,11 @@ function sessionCookie(response) {
   return header.split(';', 1)[0];
 }
 
-async function jsonRequest(mf, pathname, { body, cookie, method = 'GET' } = {}) {
+async function jsonRequest(mf, pathname, {
+  body, cookie, extraHeaders, method = 'GET',
+} = {}) {
   const headers = new Headers({ accept: 'application/json' });
+  for (const [name, value] of Object.entries(extraHeaders ?? {})) headers.set(name, value);
   if (cookie) headers.set('cookie', cookie);
   if (body !== undefined) {
     headers.set('content-type', 'application/json');
@@ -109,7 +112,12 @@ test('Commercial Phase 2/3 HTTP tenant isolation, admin operations and core regr
     compatibilityDate: '2026-05-15',
     compatibilityFlags: ['nodejs_compat'],
     d1Databases: { DB: 'phase2-http-integration' },
-    bindings: { FMS_OWNER_PASSWORD: 'OwnerTest1234' },
+    bindings: {
+      FMS_OWNER_PASSWORD: 'OwnerTest1234',
+      FMS_TRUSTED_HOSTS: 'samjung-operations-fms.sanjung6114.chatgpt.site',
+      FMS_APP_ENVIRONMENT: 'local-production',
+      FMS_RATE_LIMIT_TEST_NOW_MS: '1788105600000',
+    },
   });
 
   try {
@@ -117,6 +125,29 @@ test('Commercial Phase 2/3 HTTP tenant isolation, admin operations and core regr
     assert.equal((await jsonRequest(mf, '/api/owner/employees', {
       cookie: 'samjung_fms_session=forged-session-token',
     })).status, 401);
+    const health = await jsonRequest(mf, '/api/health');
+    assert.equal(health.status, 200, health.text);
+    assert.equal(health.json?.status, 'ok');
+    assert.equal(health.json?.database, 'ok');
+    assert.equal(health.json?.version, 'v0.9.0-internal');
+    assert.equal(health.response.headers.get('x-frame-options'), 'DENY');
+    assert.match(health.response.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
+    assert.match(health.response.headers.get('strict-transport-security') ?? '', /max-age=31536000/);
+    const distributedFailures = await Promise.all(Array.from({ length: 6 }, (_, index) =>
+      jsonRequest(mf, '/api/auth/login', {
+        method: 'POST',
+        body: { loginId: 'phase4_locked_account', password: 'WrongPassword123' },
+        extraHeaders: { 'cf-connecting-ip': `203.0.113.${index + 1}` },
+      })));
+    assert.equal(distributedFailures.filter((result) => result.status === 401).length, 5);
+    assert.equal(distributedFailures.filter((result) => result.status === 429).length, 1);
+    const distributedRetry = await jsonRequest(mf, '/api/auth/login', {
+      method: 'POST',
+      body: { loginId: 'phase4_locked_account', password: 'WrongPassword123' },
+      extraHeaders: { 'cf-connecting-ip': '198.51.100.99' },
+    });
+    assert.equal(distributedRetry.status, 429, distributedRetry.text);
+    assert.equal(distributedRetry.response.headers.get('retry-after'), '900');
     const ownerCookie = await login(mf, 'owner', 'OwnerTest1234', '/platform');
 
     const tenantARequest = {
@@ -292,11 +323,47 @@ test('Commercial Phase 2/3 HTTP tenant isolation, admin operations and core regr
       },
     });
     assert.equal(dashboardLeaveOverrideDenied.status, 409, dashboardLeaveOverrideDenied.text);
-    const employeeBClockIn = await jsonRequest(mf, '/api/today', {
+    const simultaneousClockIns = await Promise.all(Array.from({ length: 12 }, () =>
+      jsonRequest(mf, '/api/today', {
+        cookie: employeeBCookie, method: 'POST', body: {
+          action: 'CLOCK_IN', requestKey: 'employee_b_clockin_1',
+        },
+      })));
+    for (const result of simultaneousClockIns) assert.equal(result.status, 200, result.text);
+    const employeeBClockIn = simultaneousClockIns[0];
+    const replayResults = [];
+    for (let index = 0; index < 9; index += 1) {
+      replayResults.push(await jsonRequest(mf, '/api/today', {
+        cookie: employeeBCookie, method: 'POST', body: {
+          action: 'CLOCK_IN', requestKey: 'employee_b_clockin_1',
+        },
+      }));
+    }
+    assert.equal(replayResults.every((result) => result.status === 200), true);
+    let limitedUniqueRequest = null;
+    for (let index = 0; index < 21; index += 1) {
+      const result = await jsonRequest(mf, '/api/today', {
+        cookie: employeeBCookie, method: 'POST', body: {
+          action: 'CLOCK_IN', requestKey: `employee_b_unique_rate_${index}`,
+        },
+      });
+      if (result.status === 429) {
+        limitedUniqueRequest = result;
+        break;
+      }
+      assert.equal(result.status, 409, result.text);
+    }
+    assert.ok(limitedUniqueRequest, 'new mutations must eventually reach the fixed-window limit');
+    assert.ok(Number(limitedUniqueRequest.response.headers.get('retry-after')) >= 1);
+    const replayAfterLimit = await jsonRequest(mf, '/api/today', {
       cookie: employeeBCookie, method: 'POST', body: {
         action: 'CLOCK_IN', requestKey: 'employee_b_clockin_1',
       },
     });
+    assert.equal(replayAfterLimit.status, 200, replayAfterLimit.text);
+    const employeeBAfterConcurrency = await jsonRequest(mf, '/api/today', { cookie: employeeBCookie });
+    assert.equal(employeeBAfterConcurrency.status, 200, employeeBAfterConcurrency.text);
+    assert.equal(employeeBAfterConcurrency.json.timeline.filter((item) => item.eventType === 'CLOCK_IN').length, 1);
     const employeeBLeaveResult = await jsonRequest(mf, '/api/today', {
       cookie: employeeBLeaveCookie, method: 'POST', body: {
         action: 'LEAVE_FULL_DAY', requestKey: 'employee_b_leave_day1',
@@ -804,6 +871,32 @@ test('Commercial Phase 2/3 HTTP tenant isolation, admin operations and core regr
     const preservedB = await jsonRequest(mf, '/api/owner/employees', { cookie: adminBRelogin });
     assert.equal(preservedB.status, 200, preservedB.text);
     assert.deepEqual(preservedB.json.employees.map((item) => item.name).sort(), ['Employee B', 'Employee B Leave']);
+  } finally {
+    await mf.dispose();
+  }
+});
+
+test('Internal Production은 migration marker가 없으면 자동 bootstrap하지 않고 health를 닫는다', async () => {
+  const mf = new Miniflare({
+    modules: builtServerModules(),
+    compatibilityDate: '2026-05-15',
+    compatibilityFlags: ['nodejs_compat'],
+    d1Databases: { DB: 'phase4-migration-gate' },
+    bindings: {
+      FMS_OWNER_PASSWORD: 'OwnerTest1234',
+      FMS_TRUSTED_HOSTS: 'samjung-operations-fms.sanjung6114.chatgpt.site',
+      FMS_APP_ENVIRONMENT: 'internal-production',
+    },
+  });
+  try {
+    const response = await mf.dispatchFetch(
+      'https://samjung-operations-fms.sanjung6114.chatgpt.site/api/health',
+      { headers: { accept: 'application/json' } },
+    );
+    assert.equal(response.status, 503);
+    const payload = await response.json();
+    assert.equal(payload.status, 'degraded');
+    assert.equal(payload.database, 'unavailable');
   } finally {
     await mf.dispose();
   }
