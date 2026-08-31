@@ -4,7 +4,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://samjung-operations-fms.sanjung6114.chatgpt.site'),
-  title: '삼정 직원현황',
+  title: '삼정 FMS',
   applicationName: '삼정 FMS',
   description: '삼정 3개 회사의 출근, 외근, 휴가 상태를 간편하게 확인하는 직원 현황 시스템',
   manifest: '/manifest.webmanifest',
@@ -15,15 +15,15 @@ export const metadata: Metadata = {
   appleWebApp: { capable: true, statusBarStyle: 'default', title: '삼정 FMS' },
   formatDetection: { telephone: false },
   openGraph: {
-    title: '삼정 직원현황',
+    title: '삼정 FMS',
     description: '출근 · 외근 · 휴가를 한눈에',
-    images: [{ url: '/og.png', width: 1200, height: 630, alt: '삼정 직원현황' }],
+    images: [{ url: '/og-fms.png', width: 1730, height: 909, alt: '삼정 FMS' }],
   },
   twitter: {
     card: 'summary_large_image',
-    title: '삼정 직원현황',
+    title: '삼정 FMS',
     description: '출근 · 외근 · 휴가를 한눈에',
-    images: ['/og.png'],
+    images: ['/og-fms.png'],
   },
 };
 

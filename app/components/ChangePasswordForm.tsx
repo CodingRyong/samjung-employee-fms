@@ -39,7 +39,7 @@ export function ChangePasswordForm({ forced, userName }: { forced: boolean; user
     <main className="login-page">
       <FmsCampaign />
       <section className="login-panel password-change-panel" aria-labelledby="password-change-title">
-        <header className="login-brand"><span className="brand-mark">SJ</span><strong>삼정 직원현황</strong></header>
+        <header className="login-brand"><span className="brand-mark">SJ</span><strong>삼정 FMS</strong></header>
         <div className="login-copy">
           <span>{forced ? '보안을 위한 필수 절차' : '계정 보안'}</span>
           <h1 id="password-change-title">비밀번호 변경</h1>

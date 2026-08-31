@@ -183,7 +183,7 @@ export function EmployeeToday({ initialUser }: { initialUser: AppUser }) {
   return (
     <main className="employee-page">
       <section className="employee-shell" aria-labelledby="today-title">
-        <header className="employee-brand"><span className="brand-mark">SJ</span><div><strong>삼정 직원현황</strong><span>직원 전용</span></div></header>
+        <header className="employee-brand"><span className="brand-mark">SJ</span><div><strong>삼정 FMS</strong><span>직원 전용</span></div></header>
         <div className="employee-greeting"><p>안녕하세요</p><h1 id="today-title">{user.name}님</h1><span>{user.companyName}</span></div>
         <div className="today-date"><span>오늘</span><strong>{dateLabel || '대한민국 표준시'}</strong></div>
         <section aria-live="polite" className={`current-status status-${statusClass(status.code)}`}>

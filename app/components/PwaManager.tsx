@@ -13,13 +13,14 @@ const INSTALL_DISMISSED_KEY = 'samjung-fms.install-prompt-dismissed';
 
 export function PwaManager() {
   const pathname = usePathname();
-  const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine);
+  const [online, setOnline] = useState(true);
   const [restored, setRestored] = useState(false);
   const [waitingWorker, setWaitingWorker] = useState<ServiceWorker | null>(null);
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
   const updateRequested = useRef(false);
 
   useEffect(() => {
+    const initialStateTimer = window.setTimeout(() => setOnline(navigator.onLine), 0);
     let restoredTimer = 0;
     const onOffline = () => { setOnline(false); setRestored(false); };
     const onOnline = () => {
@@ -31,6 +32,7 @@ export function PwaManager() {
     window.addEventListener('offline', onOffline);
     window.addEventListener('online', onOnline);
     return () => {
+      window.clearTimeout(initialStateTimer);
       window.clearTimeout(restoredTimer);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', onOnline);
