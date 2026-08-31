@@ -49,6 +49,7 @@
   --sidebar-menu-padding-inline: 16px;
   --sidebar-badge-size: 26px;
   --dashboard-control-height: 42px;
+  --form-control-height: 50px;
   --dashboard-section-gap: 32px;
   --dashboard-card-padding: 16px;
   --table-header-height: 46px;
@@ -962,10 +963,48 @@ a { color: inherit; text-decoration: none; }
 .active-state { background: var(--work-soft); color: var(--work); }
 .inactive-state { background: var(--unregistered-soft); color: var(--unregistered); }
 .row-edit { color: var(--ink); font-size: 13px; font-weight: 900; text-decoration: underline; text-underline-offset: 4px; }
+.employee-form-modal { border-radius: var(--radius-md); }
 .employee-form-grid { grid-template-columns: 1fr 1fr; margin-top: 26px; }
+.employee-form-grid > label + label { margin-top: 0; }
 .employee-form-grid .full { grid-column: 1 / -1; }
-.employee-form-grid input, .employee-form-grid select { height: 50px; font-size: 14px; }
-.active-toggle { display: flex !important; min-height: 64px; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 0; background: var(--cloud); }
+.employee-form-grid input, .employee-form-grid select { height: var(--form-control-height); font-size: 14px; }
+.employee-form-modal .employee-form-grid input:not([type="checkbox"]),
+.employee-form-modal .employee-form-grid select { border-radius: var(--radius-md); }
+.employee-form-modal .employee-form-grid input:not([type="checkbox"]):focus,
+.employee-form-modal .employee-form-grid select:focus { box-shadow: 0 0 0 3px var(--cloud); }
+.employee-form-modal .password-input-wrap input { display: block; padding-right: 84px !important; }
+.employee-form-modal .password-input-wrap button {
+  top: 7px;
+  right: 7px;
+  bottom: 7px;
+  display: inline-flex;
+  min-width: 64px;
+  height: auto;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  line-height: 1;
+  white-space: nowrap;
+}
+.employee-form-modal .password-input-wrap button:focus-visible { outline-width: 2px; outline-offset: 1px; }
+.employee-form-modal .password-help { margin-top: 0; }
+.employee-form-modal .form-validation-message { margin: 16px 0 0; }
+.employee-form-modal .modal-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.employee-form-modal .modal-actions button {
+  display: inline-flex;
+  height: var(--form-control-height);
+  min-height: var(--form-control-height);
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  border-radius: var(--radius-md);
+}
+.employee-form-modal .correction-reason textarea,
+.employee-form-modal .employee-delete-button { border-radius: var(--radius-md); }
+.active-toggle { display: flex !important; min-height: 64px; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--cloud); }
 .active-toggle input { width: 22px !important; height: 22px !important; accent-color: var(--ink); }
 .active-toggle span { display: flex; flex-direction: column; gap: 4px; }
 .active-toggle strong { font-size: 14px; }

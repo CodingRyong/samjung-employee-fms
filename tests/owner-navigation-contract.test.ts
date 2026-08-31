@@ -162,3 +162,21 @@ test('직원 추가 폼은 회사 로딩과 입력 검증을 저장 상태와 �
   assert.match(styles, /button:disabled \{ cursor: not-allowed; opacity: \.55; \}/);
   assert.match(styles, /button\.is-pending:disabled, button\[aria-busy="true"\]:disabled \{ cursor: wait; \}/);
 });
+
+test('직원 추가 모달의 입력칸과 버튼은 같은 기준선과 크기 체계를 사용한다', () => {
+  assert.match(styles, /--form-control-height: 50px/);
+  assert.match(styles, /\.employee-form-grid > label \+ label \{ margin-top: 0; \}/);
+
+  const toggleRule = styles.match(/\.employee-form-modal \.password-input-wrap button \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(toggleRule, /top: 7px/);
+  assert.match(toggleRule, /bottom: 7px/);
+  assert.match(toggleRule, /min-height: 0/);
+  assert.match(toggleRule, /border-radius: var\(--radius-sm\)/);
+
+  const actionRule = styles.match(/\.employee-form-modal \.modal-actions button \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(actionRule, /height: var\(--form-control-height\)/);
+  assert.match(actionRule, /align-items: center/);
+  assert.match(actionRule, /justify-content: center/);
+  assert.match(actionRule, /border-radius: var\(--radius-md\)/);
+  assert.match(styles, /\.employee-form-modal \.modal-actions \{ grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
+});
