@@ -18,6 +18,9 @@ type EmployeeRow = {
   expectedEndTime: string | null;
   updatedTime: string | null;
   overdue: boolean;
+  lastSource: string | null;
+  lastActorName: string | null;
+  lastNote: string | null;
 };
 
 type DashboardData = { employees: EmployeeRow[]; dateLabel: string; refreshedAt: string };
@@ -26,7 +29,11 @@ const companies = [
   { id: 0, name: '전체' }, { id: 1, name: '삼정건설이엔지' },
   { id: 2, name: '삼정이엔씨건축사사무소' }, { id: 3, name: '삼정이엔엠' },
 ];
-const statusCodes: OwnerStatusCode[] = ['WORK', 'OUTSIDE', 'LEAVE', 'UNREGISTERED'];
+const statusCodes: OwnerStatusCode[] = ['WORKING', 'OUTSIDE', 'OFF_WORK', 'LEAVE', 'UNREGISTERED'];
+
+function statusClass(code: OwnerStatusCode) {
+  return code.toLowerCase().replaceAll('_', '-');
+}
 
 export function OwnerDashboard() {
   const [employees, setEmployees] = useState<EmployeeRow[]>([]);
@@ -35,9 +42,11 @@ export function OwnerDashboard() {
   const [statusFilter, setStatusFilter] = useState<OwnerStatusCode | 'ALL'>('ALL');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<EmployeeRow | null>(null);
-  const [editStatus, setEditStatus] = useState<OwnerStatusCode>('WORK');
+  const [editStatus, setEditStatus] = useState<OwnerStatusCode>('WORKING');
   const [siteName, setSiteName] = useState('');
   const [expectedEndTime, setExpectedEndTime] = useState('16:00');
+  const [reason, setReason] = useState('');
+  const [requestKey, setRequestKey] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
@@ -112,18 +121,20 @@ export function OwnerDashboard() {
   );
   const counts = useMemo(() => ({
     ALL: companyEmployees.length,
-    WORK: companyEmployees.filter((item) => item.status === 'WORK').length,
+    WORKING: companyEmployees.filter((item) => item.status === 'WORKING').length,
     OUTSIDE: companyEmployees.filter((item) => item.status === 'OUTSIDE').length,
+    OFF_WORK: companyEmployees.filter((item) => item.status === 'OFF_WORK').length,
     LEAVE: companyEmployees.filter((item) => item.status === 'LEAVE').length,
     UNREGISTERED: companyEmployees.filter((item) => item.status === 'UNREGISTERED').length,
   }), [companyEmployees]);
   const chart = useMemo(() => {
     const total = counts.ALL || 1;
-    const workEnd = counts.WORK / total * 100;
+    const workEnd = counts.WORKING / total * 100;
     const outsideEnd = workEnd + counts.OUTSIDE / total * 100;
-    const leaveEnd = outsideEnd + counts.LEAVE / total * 100;
+    const offWorkEnd = outsideEnd + counts.OFF_WORK / total * 100;
+    const leaveEnd = offWorkEnd + counts.LEAVE / total * 100;
     return {
-      style: { background: `conic-gradient(var(--work) 0 ${workEnd}%, var(--outside) ${workEnd}% ${outsideEnd}%, var(--leave) ${outsideEnd}% ${leaveEnd}%, var(--unregistered) ${leaveEnd}% 100%)` } as CSSProperties,
+      style: { background: `conic-gradient(var(--work) 0 ${workEnd}%, var(--outside) ${workEnd}% ${outsideEnd}%, var(--off-work) ${outsideEnd}% ${offWorkEnd}%, var(--leave) ${offWorkEnd}% ${leaveEnd}%, var(--unregistered) ${leaveEnd}% 100%)` } as CSSProperties,
       percent: (code: OwnerStatusCode) => counts.ALL ? Math.round(counts[code] / counts.ALL * 100) : 0,
     };
   }, [counts]);
@@ -137,18 +148,24 @@ export function OwnerDashboard() {
     setEditStatus(employee.status);
     setSiteName(employee.siteName ?? '');
     setExpectedEndTime(employee.expectedEndTime ?? '16:00');
+    setReason('');
+    setRequestKey(crypto.randomUUID());
     setError('');
   }
 
   async function saveStatus() {
     if (!selected) return;
+    if (reason.trim().length < 2) {
+      setError('수정 사유를 2자 이상 입력해 주세요.');
+      return;
+    }
     setSaving(true);
     setError('');
     try {
       const response = await fetch('/api/owner/status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: selected.id, status: editStatus, siteName, expectedEndTime }),
+        body: JSON.stringify({ employeeId: selected.id, status: editStatus, siteName, expectedEndTime, reason, requestKey }),
       });
       const data = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? '상태를 변경하지 못했습니다.');
@@ -173,8 +190,8 @@ export function OwnerDashboard() {
       <section className="status-overview" aria-label="직원 상태 원형 그래프">
         <header><div><span>오늘 상태 요약</span><h2>전체 직원 {counts.ALL}명</h2></div></header>
         <div className="status-overview-body">
-          <div aria-label={`전체 ${counts.ALL}명 중 출근 ${counts.WORK}명, 외근 ${counts.OUTSIDE}명, 휴가 ${counts.LEAVE}명, 미등록 ${counts.UNREGISTERED}명`} className="status-donut" role="img" style={chart.style}><div><strong>{counts.ALL}</strong><span>전체 직원</span></div></div>
-          <div className="status-chart-legend">{statusCodes.map((code) => <button aria-pressed={statusFilter === code} className={`${statusFilter === code ? 'active' : ''} legend-${code.toLowerCase()}`} key={code} onClick={() => setStatusFilter(code)} type="button"><i /><span>{STATUS_LABELS[code]}</span><strong>{counts[code]}<small>명</small></strong><em>{chart.percent(code)}%</em></button>)}</div>
+          <div aria-label={`전체 ${counts.ALL}명 중 출근 ${counts.WORKING}명, 외근 ${counts.OUTSIDE}명, 퇴근 ${counts.OFF_WORK}명, 휴가 ${counts.LEAVE}명, 미등록 ${counts.UNREGISTERED}명`} className="status-donut" role="img" style={chart.style}><div><strong>{counts.ALL}</strong><span>전체 직원</span></div></div>
+          <div className="status-chart-legend">{statusCodes.map((code) => <button aria-pressed={statusFilter === code} className={`${statusFilter === code ? 'active' : ''} legend-${statusClass(code)}`} key={code} onClick={() => setStatusFilter(code)} type="button"><i /><span>{STATUS_LABELS[code]}</span><strong>{counts[code]}<small>명</small></strong><em>{chart.percent(code)}%</em></button>)}</div>
         </div>
       </section>
       <section className="employee-list-section">
@@ -183,12 +200,12 @@ export function OwnerDashboard() {
           <div className="employee-table-head"><span>직원</span><span>회사</span><span>상태</span><span>외근 현장</span><span>종료예정</span><span>변경시간</span><span>관리</span></div>
           {!hasLoaded && !loadError && <div className="empty-list" role="status">직원 현황을 불러오는 중입니다…</div>}
           {hasLoaded && filtered.length === 0 && <div className="empty-list">조건에 맞는 직원이 없습니다.</div>}
-          {filtered.map((employee) => <button aria-label={`${employee.name} 직원 상태 보기 및 변경`} className={`employee-table-row ${employee.status === 'OUTSIDE' ? 'outside-row' : ''} ${recentlyUpdatedIds.has(employee.id) ? 'recently-updated' : ''}`} key={employee.id} onClick={() => openEmployee(employee)} type="button"><span className="employee-name"><i>{employee.name.slice(0, 1)}</i><b>{employee.name}</b></span><span className="company-name">{employee.companyName}</span><span><em className={`status-badge badge-${employee.status.toLowerCase()}`}>{STATUS_LABELS[employee.status]}</em></span><span className="site-cell">{employee.siteName ?? '—'}</span><span>{employee.expectedEndTime ?? '—'}{employee.overdue && <em className="overdue-badge">예정시간 초과</em>}</span><span>{employee.updatedTime ?? '—'}</span><span className="row-action-hint">상태 보기</span></button>)}
+          {filtered.map((employee) => <button aria-label={`${employee.name} 직원 상태 보기 및 변경`} className={`employee-table-row ${employee.status === 'OUTSIDE' ? 'outside-row' : ''} ${recentlyUpdatedIds.has(employee.id) ? 'recently-updated' : ''}`} key={employee.id} onClick={() => openEmployee(employee)} type="button"><span className="employee-name"><i>{employee.name.slice(0, 1)}</i><b>{employee.name}</b></span><span className="company-name">{employee.companyName}</span><span><em className={`status-badge badge-${statusClass(employee.status)}`}>{STATUS_LABELS[employee.status]}</em></span><span className="site-cell">{employee.siteName ?? '—'}</span><span>{employee.expectedEndTime ?? '—'}{employee.overdue && <em className="overdue-badge">예정시간 초과</em>}</span><span>{employee.updatedTime ?? '—'}</span><span className="row-action-hint">상태 보기</span></button>)}
         </div>
       </section>
       {dialogEmployee && <div className="modal-backdrop" data-state={selectedDialog.state} onMouseDown={(event) => {
         if (!saving && event.target === event.currentTarget) setSelected(null);
-      }} role="presentation"><section aria-labelledby="employee-detail-title" aria-modal="true" className="simple-modal employee-detail-modal" onKeyDown={onDialogKeyDown} ref={dialogRef} role="dialog" tabIndex={-1}><button aria-label="닫기" className="modal-close" disabled={saving} onClick={() => setSelected(null)} type="button">×</button><span className="modal-eyebrow">직원 현재상태</span><h2 id="employee-detail-title">{dialogEmployee.name}</h2><p>{dialogEmployee.companyName}</p><dl className="detail-list"><div><dt>현재상태</dt><dd><em className={`status-badge badge-${dialogEmployee.status.toLowerCase()}`}>{STATUS_LABELS[dialogEmployee.status]}</em></dd></div><div><dt>변경시간</dt><dd>{dialogEmployee.updatedTime ?? '오늘 미등록'}</dd></div>{dialogEmployee.status === 'OUTSIDE' && <><div><dt>외근 현장</dt><dd>{dialogEmployee.siteName}</dd></div><div><dt>종료예정</dt><dd>{dialogEmployee.expectedEndTime}{dialogEmployee.overdue && <em className="overdue-badge">예정시간 초과</em>}</dd></div></>}</dl><div className="owner-status-edit"><h3>상태 직접 변경</h3><div className="four-status-buttons">{statusCodes.map((code) => <button className={editStatus === code ? `active ${code.toLowerCase()}` : ''} key={code} onClick={() => setEditStatus(code)} type="button">{STATUS_LABELS[code]}</button>)}</div>{editStatus === 'OUTSIDE' && <div className="outside-fields"><label>현장명<input maxLength={80} placeholder="예: 강남 OO빌딩" value={siteName} onChange={(event) => setSiteName(event.target.value)} /></label><label>예상 종료시간<input type="time" value={expectedEndTime} onChange={(event) => setExpectedEndTime(event.target.value)} /></label></div>}{editStatus === 'UNREGISTERED' && <p className="status-reset-note">저장하면 오늘 상태만 미등록으로 되돌리고 변경 기록은 남깁니다.</p>}{error && <p className="form-error" role="alert">{error}</p>}<button className="wide-primary" disabled={saving} onClick={saveStatus} type="button">상태 변경 저장</button><a className="edit-employee-link" href={`/owner/employees?employee=${dialogEmployee.id}`}>직원정보 수정</a></div></section></div>}
+      }} role="presentation"><section aria-labelledby="employee-detail-title" aria-modal="true" className="simple-modal employee-detail-modal" onKeyDown={onDialogKeyDown} ref={dialogRef} role="dialog" tabIndex={-1}><button aria-label="닫기" className="modal-close" disabled={saving} onClick={() => setSelected(null)} type="button">×</button><span className="modal-eyebrow">직원 현재상태</span><h2 id="employee-detail-title">{dialogEmployee.name}</h2><p>{dialogEmployee.companyName}</p><dl className="detail-list"><div><dt>현재상태</dt><dd><em className={`status-badge badge-${statusClass(dialogEmployee.status)}`}>{STATUS_LABELS[dialogEmployee.status]}</em></dd></div><div><dt>변경시간</dt><dd>{dialogEmployee.updatedTime ?? '오늘 미등록'}</dd></div>{dialogEmployee.lastActorName && <div><dt>최근 변경</dt><dd>{dialogEmployee.lastActorName}{dialogEmployee.lastSource === 'ADMIN' ? ' · 관리자 수정' : ''}</dd></div>}{dialogEmployee.status === 'OUTSIDE' && <><div><dt>외근 현장</dt><dd>{dialogEmployee.siteName}</dd></div><div><dt>종료예정</dt><dd>{dialogEmployee.expectedEndTime}{dialogEmployee.overdue && <em className="overdue-badge">예정시간 초과</em>}</dd></div></>}</dl><div className="owner-status-edit"><h3>상태 직접 변경</h3><div className="four-status-buttons">{statusCodes.map((code) => <button className={editStatus === code ? `active ${statusClass(code)}` : ''} key={code} onClick={() => setEditStatus(code)} type="button">{STATUS_LABELS[code]}</button>)}</div>{editStatus === 'OUTSIDE' && <div className="outside-fields"><label>현장명<input maxLength={80} placeholder="예: 강남 OO빌딩" value={siteName} onChange={(event) => setSiteName(event.target.value)} /></label><label>예상 종료시간<input type="time" value={expectedEndTime} onChange={(event) => setExpectedEndTime(event.target.value)} /></label></div>}{editStatus === 'UNREGISTERED' && <p className="status-reset-note">저장하면 오늘 상태만 미등록으로 되돌리고 이전 기록과 관리자 수정 이력은 보존합니다.</p>}<label className="correction-reason">수정 사유 <span>필수</span><textarea autoFocus={editStatus !== 'OUTSIDE'} maxLength={300} placeholder="예: 현장 연락을 확인하여 출근 시간 정정" value={reason} onChange={(event) => setReason(event.target.value)} /></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="wide-primary" disabled={saving || reason.trim().length < 2} onClick={() => void saveStatus()} type="button">{saving ? '저장 중…' : '상태 변경 저장'}</button><a className="edit-employee-link" href={`/owner/employees?employee=${dialogEmployee.id}`}>직원정보 수정</a></div></section></div>}
     </main>
   );
 }

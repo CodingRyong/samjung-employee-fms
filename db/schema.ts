@@ -1,4 +1,5 @@
-import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
+import { type AnySQLiteColumn, index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const companies = sqliteTable('companies', {
   id: integer('id').primaryKey(),
@@ -153,6 +154,7 @@ export const fmsCompanies = sqliteTable('fms_companies', {
   id: integer('id').primaryKey(),
   code: text('code').notNull().unique(),
   name: text('name').notNull().unique(),
+  timezone: text('timezone').notNull().default('Asia/Seoul'),
   createdAt: text('created_at').notNull(),
 });
 
@@ -173,11 +175,20 @@ export const fmsUsers = sqliteTable('fms_users', {
   index('idx_fms_users_company_active').on(table.companyId, table.isActive),
 ]);
 
+export const fmsOwnerCompanyAccess = sqliteTable('fms_owner_company_access', {
+  ownerUserId: integer('owner_user_id').notNull().references(() => fmsUsers.id),
+  companyId: integer('company_id').notNull().references(() => fmsCompanies.id),
+  createdAt: text('created_at').notNull(),
+}, (table) => [
+  uniqueIndex('idx_fms_owner_company_access_unique').on(table.ownerUserId, table.companyId),
+  index('idx_fms_owner_company_access_company').on(table.companyId, table.ownerUserId),
+]);
+
 export const dailyStatuses = sqliteTable('daily_statuses', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   userId: integer('user_id').notNull().references(() => fmsUsers.id),
   statusDate: text('status_date').notNull(),
-  status: text('status', { enum: ['WORK', 'OUTSIDE', 'LEAVE'] }).notNull(),
+  status: text('status', { enum: ['UNREGISTERED', 'WORKING', 'OUTSIDE', 'OFF_WORK', 'LEAVE'] }).notNull(),
   siteName: text('site_name'),
   expectedEndTime: text('expected_end_time'),
   updatedAt: text('updated_at').notNull(),
@@ -190,12 +201,89 @@ export const dailyStatusHistory = sqliteTable('daily_status_history', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   userId: integer('user_id').notNull().references(() => fmsUsers.id),
   statusDate: text('status_date').notNull(),
-  status: text('status', { enum: ['WORK', 'OUTSIDE', 'LEAVE', 'UNREGISTERED'] }).notNull(),
+  status: text('status', {
+    enum: ['WORK', 'WORKING', 'OUTSIDE', 'OFF_WORK', 'LEAVE', 'UNREGISTERED'],
+  }).notNull(),
   siteName: text('site_name'),
   expectedEndTime: text('expected_end_time'),
   changedByUserId: integer('changed_by_user_id').notNull().references(() => fmsUsers.id),
   createdAt: text('created_at').notNull(),
 }, (table) => [index('idx_daily_status_history_user_created').on(table.userId, table.createdAt)]);
+
+export const employeeStatusEvents = sqliteTable('employee_status_events', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  companyId: integer('company_id').notNull().references(() => fmsCompanies.id),
+  employeeId: integer('employee_id').notNull().references(() => fmsUsers.id),
+  eventType: text('event_type', {
+    enum: ['CLOCK_IN', 'OUTSIDE_START', 'OUTSIDE_END', 'CLOCK_OUT', 'STATUS_RESET'],
+  }).notNull(),
+  statusDate: text('status_date').notNull(),
+  occurredAt: text('occurred_at').notNull(),
+  createdAt: text('created_at').notNull(),
+  performedByUserId: integer('performed_by_user_id').notNull().references(() => fmsUsers.id),
+  source: text('source', { enum: ['EMPLOYEE', 'ADMIN', 'MIGRATION'] }).notNull(),
+  note: text('note').notNull().default(''),
+  siteName: text('site_name'),
+  expectedEndTime: text('expected_end_time'),
+  correctionOfEventId: integer('correction_of_event_id')
+    .references((): AnySQLiteColumn => employeeStatusEvents.id),
+  requestKey: text('request_key').notNull(),
+  legacyHistoryId: integer('legacy_history_id'),
+  legacyStatusId: integer('legacy_status_id'),
+}, (table) => [
+  index('idx_employee_status_events_employee_date').on(table.employeeId, table.statusDate, table.occurredAt),
+  index('idx_employee_status_events_company_date').on(table.companyId, table.statusDate, table.eventType),
+  uniqueIndex('idx_employee_status_events_request_key').on(table.requestKey),
+  uniqueIndex('idx_employee_status_events_legacy_history').on(table.legacyHistoryId),
+  uniqueIndex('idx_employee_status_events_legacy_status').on(table.legacyStatusId),
+]);
+
+export const employeeLeaves = sqliteTable('employee_leaves', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  companyId: integer('company_id').notNull().references(() => fmsCompanies.id),
+  employeeId: integer('employee_id').notNull().references(() => fmsUsers.id),
+  leaveDate: text('leave_date').notNull(),
+  leaveType: text('leave_type', { enum: ['FULL_DAY', 'AM_HALF', 'PM_HALF'] }).notNull().default('FULL_DAY'),
+  source: text('source', { enum: ['EMPLOYEE', 'ADMIN', 'MIGRATION'] }).notNull(),
+  createdByUserId: integer('created_by_user_id').notNull().references(() => fmsUsers.id),
+  createdAt: text('created_at').notNull(),
+  updatedByUserId: integer('updated_by_user_id').references(() => fmsUsers.id),
+  updatedAt: text('updated_at').notNull(),
+  memo: text('memo').notNull().default(''),
+  cancelledByUserId: integer('cancelled_by_user_id').references(() => fmsUsers.id),
+  cancelledAt: text('cancelled_at'),
+  cancellationReason: text('cancellation_reason'),
+  requestKey: text('request_key').notNull(),
+  legacyHistoryId: integer('legacy_history_id'),
+  legacyStatusId: integer('legacy_status_id'),
+}, (table) => [
+  index('idx_employee_leaves_company_date').on(table.companyId, table.leaveDate),
+  index('idx_employee_leaves_employee_date').on(table.employeeId, table.leaveDate),
+  uniqueIndex('idx_employee_leaves_active_day').on(table.employeeId, table.leaveDate)
+    .where(sql`${table.cancelledAt} IS NULL`),
+  uniqueIndex('idx_employee_leaves_request_key').on(table.requestKey),
+  uniqueIndex('idx_employee_leaves_legacy_history').on(table.legacyHistoryId),
+  uniqueIndex('idx_employee_leaves_legacy_status').on(table.legacyStatusId),
+]);
+
+export const fmsAuditLogs = sqliteTable('fms_audit_logs', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  companyId: integer('company_id').references(() => fmsCompanies.id),
+  actorUserId: integer('actor_user_id').notNull().references(() => fmsUsers.id),
+  targetType: text('target_type').notNull(),
+  targetId: integer('target_id').notNull(),
+  action: text('action').notNull(),
+  requestKey: text('request_key').notNull(),
+  beforeJson: text('before_json').notNull(),
+  afterJson: text('after_json').notNull(),
+  reason: text('reason').notNull(),
+  createdAt: text('created_at').notNull(),
+}, (table) => [
+  index('idx_fms_audit_logs_actor_created').on(table.actorUserId, table.createdAt),
+  index('idx_fms_audit_logs_target_created').on(table.targetType, table.targetId, table.createdAt),
+  index('idx_fms_audit_logs_action_created').on(table.action, table.createdAt),
+  uniqueIndex('idx_fms_audit_logs_request_key').on(table.requestKey),
+]);
 
 export const fmsSessions = sqliteTable('fms_sessions', {
   tokenHash: text('token_hash').primaryKey(),

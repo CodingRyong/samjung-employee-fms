@@ -36,6 +36,13 @@
       "when": 1787813745798,
       "tag": "0004_eminent_shaman",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1788144289565,
+      "tag": "0005_loud_mentor",
+      "breakpoints": true
     }
   ]
 }
