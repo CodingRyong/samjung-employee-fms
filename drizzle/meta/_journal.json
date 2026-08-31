@@ -50,6 +50,27 @@
       "when": 1788147933987,
       "tag": "0006_freezing_colossus",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1788149539404,
+      "tag": "0007_skinny_wendell_vaughn",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1788149669255,
+      "tag": "0008_green_smasher",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1788149949971,
+      "tag": "0009_eager_lenny_balinger",
+      "breakpoints": true
     }
   ]
 }

@@ -123,12 +123,15 @@ async function initializeSimpleDatabase() {
       status_date TEXT NOT NULL, occurred_at TEXT NOT NULL, created_at TEXT NOT NULL,
       performed_by_user_id INTEGER NOT NULL,
       source TEXT NOT NULL CHECK(source IN ('EMPLOYEE','ADMIN','MIGRATION')), note TEXT NOT NULL DEFAULT '',
-      site_name TEXT, expected_end_time TEXT, correction_of_event_id INTEGER, request_key TEXT NOT NULL UNIQUE,
+      site_name TEXT, expected_end_time TEXT, correction_of_event_id INTEGER, basis_event_id INTEGER,
+      admin_operation TEXT CHECK(admin_operation IN ('EVENT_ADD','TIME_CORRECTION','STATUS_CORRECTION')),
+      request_key TEXT NOT NULL UNIQUE,
       legacy_history_id INTEGER UNIQUE, legacy_status_id INTEGER UNIQUE,
       FOREIGN KEY(organization_id) REFERENCES fms_organizations(id),
       FOREIGN KEY(company_id) REFERENCES fms_companies(id), FOREIGN KEY(employee_id) REFERENCES fms_users(id),
       FOREIGN KEY(performed_by_user_id) REFERENCES fms_users(id),
-      FOREIGN KEY(correction_of_event_id) REFERENCES employee_status_events(id)
+      FOREIGN KEY(correction_of_event_id) REFERENCES employee_status_events(id),
+      FOREIGN KEY(basis_event_id) REFERENCES employee_status_events(id)
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS employee_leaves (
       id INTEGER PRIMARY KEY AUTOINCREMENT, organization_id INTEGER NOT NULL DEFAULT 1,
@@ -173,6 +176,8 @@ async function initializeSimpleDatabase() {
   await ensureColumn(db, 'daily_statuses', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
   await ensureColumn(db, 'daily_status_history', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
   await ensureColumn(db, 'employee_status_events', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
+  await ensureColumn(db, 'employee_status_events', 'basis_event_id', 'INTEGER');
+  await ensureColumn(db, 'employee_status_events', 'admin_operation', 'TEXT');
   await ensureColumn(db, 'employee_leaves', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
   await ensureColumn(db, 'employee_leaves', 'cancelled_by_user_id', 'INTEGER REFERENCES fms_users(id)');
   await ensureColumn(db, 'fms_audit_logs', 'organization_id', 'INTEGER NOT NULL DEFAULT 1');
@@ -213,27 +218,62 @@ async function initializeSimpleDatabase() {
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_status_events_company_date ON employee_status_events(company_id, status_date, event_type)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_status_events_org_employee_date ON employee_status_events(organization_id, employee_id, status_date, occurred_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_status_events_org_company_date ON employee_status_events(organization_id, company_id, status_date, event_type)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_status_events_org_date_employee ON employee_status_events(organization_id, status_date, employee_id, occurred_at)'),
+    db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_employee_status_events_time_correction_unique ON employee_status_events(correction_of_event_id) WHERE admin_operation = 'TIME_CORRECTION'"),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_leaves_company_date ON employee_leaves(company_id, leave_date)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_leaves_employee_date ON employee_leaves(employee_id, leave_date)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_leaves_org_employee_date ON employee_leaves(organization_id, employee_id, leave_date)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_leaves_org_company_date ON employee_leaves(organization_id, company_id, leave_date)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_employee_leaves_org_date_employee_active ON employee_leaves(organization_id, leave_date, employee_id) WHERE cancelled_at IS NULL'),
     db.prepare('CREATE UNIQUE INDEX IF NOT EXISTS idx_employee_leaves_active_day ON employee_leaves(employee_id, leave_date) WHERE cancelled_at IS NULL'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_actor_created ON fms_audit_logs(actor_user_id, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_target_created ON fms_audit_logs(target_type, target_id, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_action_created ON fms_audit_logs(action, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_org_created ON fms_audit_logs(organization_id, created_at)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_org_action_created ON fms_audit_logs(organization_id, action, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_audit_logs_org_target_created ON fms_audit_logs(organization_id, target_type, target_id, created_at)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_sessions_user ON fms_sessions(user_id)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_fms_login_failures_key_time ON fms_login_failures(key_hash, failed_at)'),
   ]);
 
   await db.batch([
-    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_status_events_validate_target
+    db.prepare('DROP TRIGGER IF EXISTS employee_status_events_validate_target'),
+    db.prepare('DROP TRIGGER IF EXISTS employee_status_events_validate_target_v2'),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_status_events_validate_target_v2
       BEFORE INSERT ON employee_status_events
       BEGIN
         SELECT CASE WHEN NOT EXISTS (
-          SELECT 1 FROM fms_users u WHERE u.id = NEW.employee_id
-            AND u.company_id = NEW.company_id AND u.role = 'EMPLOYEE'
+          SELECT 1 FROM fms_users u JOIN fms_companies c ON c.id = NEW.company_id
+          WHERE u.id = NEW.employee_id AND u.role = 'EMPLOYEE'
+            AND u.organization_id = NEW.organization_id AND c.organization_id = NEW.organization_id
+            AND (
+              (NEW.source != 'ADMIN' AND u.company_id = NEW.company_id)
+              OR (NEW.source = 'ADMIN' AND NEW.correction_of_event_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM employee_status_events original
+                WHERE original.id = NEW.correction_of_event_id
+                  AND original.organization_id = NEW.organization_id
+                  AND original.employee_id = NEW.employee_id AND original.company_id = NEW.company_id
+                  AND original.status_date = NEW.status_date
+              ))
+              OR (NEW.source = 'ADMIN' AND NEW.correction_of_event_id IS NULL
+                AND NEW.basis_event_id IS NOT NULL AND EXISTS (
+                  SELECT 1 FROM employee_status_events basis
+                  WHERE basis.id = NEW.basis_event_id AND basis.organization_id = NEW.organization_id
+                    AND basis.employee_id = NEW.employee_id AND basis.company_id = NEW.company_id
+                    AND basis.status_date = NEW.status_date
+                ))
+              OR (NEW.source = 'ADMIN' AND NEW.correction_of_event_id IS NULL
+                AND NEW.basis_event_id IS NULL AND (
+                  u.company_id = NEW.company_id OR EXISTS (
+                    SELECT 1 FROM employee_leaves leave_record
+                    WHERE leave_record.organization_id = NEW.organization_id
+                      AND leave_record.employee_id = NEW.employee_id
+                      AND leave_record.company_id = NEW.company_id
+                      AND leave_record.leave_date = NEW.status_date
+                      AND leave_record.cancelled_at IS NULL
+                  )
+                ))
+            )
         ) THEN RAISE(ABORT, 'STATUS_EVENT_TARGET_MISMATCH') END;
       END`),
     db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_status_events_validate_employee
@@ -273,14 +313,17 @@ async function initializeSimpleDatabase() {
           ), 'UNREGISTERED') NOT IN ('WORKING', 'OUTSIDE') THEN RAISE(ABORT, 'INVALID_STATUS_TRANSITION')
         END;
       END`),
-    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_status_events_validate_admin_basis
+    db.prepare('DROP TRIGGER IF EXISTS employee_status_events_validate_admin_basis'),
+    db.prepare('DROP TRIGGER IF EXISTS employee_status_events_validate_admin_basis_v2'),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_status_events_validate_admin_basis_v2
       BEFORE INSERT ON employee_status_events WHEN NEW.source = 'ADMIN'
       BEGIN
-        SELECT CASE WHEN NEW.correction_of_event_id IS NOT (
+        SELECT CASE WHEN COALESCE(NEW.basis_event_id, NEW.correction_of_event_id, -1) != COALESCE((
           SELECT e.id FROM employee_status_events e
-          WHERE e.employee_id = NEW.employee_id AND e.status_date = NEW.status_date
-          ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1
-        ) THEN RAISE(ABORT, 'STALE_ADMIN_CORRECTION') END;
+          WHERE e.organization_id = NEW.organization_id AND e.employee_id = NEW.employee_id
+            AND e.status_date = NEW.status_date
+          ORDER BY e.created_at DESC, e.id DESC LIMIT 1
+        ), -1) THEN RAISE(ABORT, 'STALE_ADMIN_CORRECTION') END;
       END`),
     db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_leaves_validate_employee
       BEFORE INSERT ON employee_leaves WHEN NEW.source = 'EMPLOYEE'
@@ -291,12 +334,28 @@ async function initializeSimpleDatabase() {
           SELECT 1 FROM employee_status_events e WHERE e.employee_id = NEW.employee_id AND e.status_date = NEW.leave_date
         ) THEN RAISE(ABORT, 'LEAVE_AFTER_STATUS_EVENT') END;
       END`),
-    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_leaves_validate_target
+    db.prepare('DROP TRIGGER IF EXISTS employee_leaves_validate_target'),
+    db.prepare('DROP TRIGGER IF EXISTS employee_leaves_validate_target_v2'),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_leaves_validate_target_v2
       BEFORE INSERT ON employee_leaves
       BEGIN
         SELECT CASE WHEN NOT EXISTS (
-          SELECT 1 FROM fms_users u WHERE u.id = NEW.employee_id
-            AND u.company_id = NEW.company_id AND u.role = 'EMPLOYEE'
+          SELECT 1 FROM fms_users u JOIN fms_companies c ON c.id = NEW.company_id
+          WHERE u.id = NEW.employee_id AND u.role = 'EMPLOYEE'
+            AND u.organization_id = NEW.organization_id AND c.organization_id = NEW.organization_id
+            AND (
+              (NEW.source != 'ADMIN' AND u.company_id = NEW.company_id)
+              OR (NEW.source = 'ADMIN' AND EXISTS (
+                SELECT 1 FROM employee_status_events e
+                WHERE e.organization_id = NEW.organization_id AND e.employee_id = NEW.employee_id
+                  AND e.company_id = NEW.company_id AND e.status_date = NEW.leave_date
+              ))
+              OR (NEW.source = 'ADMIN' AND NOT EXISTS (
+                SELECT 1 FROM employee_status_events e
+                WHERE e.organization_id = NEW.organization_id AND e.employee_id = NEW.employee_id
+                  AND e.status_date = NEW.leave_date
+              ) AND u.company_id = NEW.company_id)
+            )
         ) THEN RAISE(ABORT, 'LEAVE_TARGET_MISMATCH') END;
       END`),
     db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_leaves_protect_identity
@@ -313,23 +372,27 @@ async function initializeSimpleDatabase() {
       BEGIN SELECT RAISE(ABORT, 'LEAVE_CANCEL_IMMUTABLE'); END`),
     db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_leaves_no_delete
       BEFORE DELETE ON employee_leaves BEGIN SELECT RAISE(ABORT, 'LEAVE_DELETE_FORBIDDEN'); END`),
-    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_audit_logs_validate_leave_basis
+    db.prepare('DROP TRIGGER IF EXISTS fms_audit_logs_validate_leave_basis'),
+    db.prepare('DROP TRIGGER IF EXISTS fms_audit_logs_validate_leave_basis_v2'),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS fms_audit_logs_validate_leave_basis_v2
       BEFORE INSERT ON fms_audit_logs
       WHEN NEW.action IN ('LEAVE_REGISTER','LEAVE_UPDATE','LEAVE_CANCEL')
       BEGIN
-        SELECT CASE WHEN COALESCE(CAST(json_extract(NEW.before_json, '$.eventId') AS INTEGER), -1)
+        SELECT CASE WHEN COALESCE(
+          CAST(json_extract(NEW.before_json, '$.eventRevisionId') AS INTEGER),
+          CAST(json_extract(NEW.before_json, '$.eventId') AS INTEGER), -1)
           != COALESCE((
             SELECT e.id FROM employee_status_events e
-            WHERE e.employee_id = NEW.target_id
+            WHERE e.organization_id = NEW.organization_id AND e.employee_id = NEW.target_id
               AND e.status_date = CAST(json_extract(NEW.before_json, '$.statusDate') AS TEXT)
-            ORDER BY e.occurred_at DESC, e.id DESC LIMIT 1
+            ORDER BY e.created_at DESC, e.id DESC LIMIT 1
           ), -1)
           THEN RAISE(ABORT, 'STALE_LEAVE_CORRECTION') END;
         SELECT CASE WHEN
           COALESCE(CAST(json_extract(NEW.before_json, '$.leaveId') AS INTEGER), -1)
             != COALESCE((
               SELECT l.id FROM employee_leaves l
-              WHERE l.employee_id = NEW.target_id
+              WHERE l.organization_id = NEW.organization_id AND l.employee_id = NEW.target_id
                 AND l.leave_date = CAST(json_extract(NEW.before_json, '$.statusDate') AS TEXT)
                 AND l.leave_type = 'FULL_DAY' AND l.cancelled_at IS NULL
               ORDER BY l.id DESC LIMIT 1
@@ -337,7 +400,7 @@ async function initializeSimpleDatabase() {
           OR COALESCE(CAST(json_extract(NEW.before_json, '$.leaveUpdatedAt') AS TEXT), '')
             != COALESCE((
               SELECT l.updated_at FROM employee_leaves l
-              WHERE l.employee_id = NEW.target_id
+              WHERE l.organization_id = NEW.organization_id AND l.employee_id = NEW.target_id
                 AND l.leave_date = CAST(json_extract(NEW.before_json, '$.statusDate') AS TEXT)
                 AND l.leave_type = 'FULL_DAY' AND l.cancelled_at IS NULL
               ORDER BY l.id DESC LIMIT 1
@@ -434,27 +497,55 @@ async function initializeSimpleDatabase() {
           AND (u.organization_id = NEW.organization_id OR u.role = 'PLATFORM_ADMIN'))
           THEN RAISE(ABORT, 'STATUS_HISTORY_ACTOR_ORGANIZATION_MISMATCH') END;
       END`),
-    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_status_events_validate_tenant_v1
+    db.prepare('DROP TRIGGER IF EXISTS employee_status_events_validate_tenant_v1'),
+    db.prepare('DROP TRIGGER IF EXISTS employee_status_events_validate_tenant_v2'),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_status_events_validate_tenant_v2
       BEFORE INSERT ON employee_status_events BEGIN
         SELECT CASE WHEN NOT EXISTS (
           SELECT 1 FROM fms_companies c JOIN fms_users employee ON employee.id = NEW.employee_id
           JOIN fms_users actor ON actor.id = NEW.performed_by_user_id
           WHERE c.id = NEW.company_id AND c.organization_id = NEW.organization_id
-            AND employee.organization_id = NEW.organization_id AND employee.company_id = NEW.company_id
+            AND employee.organization_id = NEW.organization_id
             AND (actor.organization_id = NEW.organization_id OR actor.role = 'PLATFORM_ADMIN')
         ) THEN RAISE(ABORT, 'STATUS_EVENT_ORGANIZATION_MISMATCH') END;
         SELECT CASE WHEN NEW.correction_of_event_id IS NOT NULL AND NOT EXISTS (
           SELECT 1 FROM employee_status_events basis WHERE basis.id = NEW.correction_of_event_id
             AND basis.organization_id = NEW.organization_id AND basis.employee_id = NEW.employee_id
         ) THEN RAISE(ABORT, 'STATUS_EVENT_CORRECTION_ORGANIZATION_MISMATCH') END;
+        SELECT CASE WHEN NEW.basis_event_id IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM employee_status_events basis WHERE basis.id = NEW.basis_event_id
+            AND basis.organization_id = NEW.organization_id AND basis.employee_id = NEW.employee_id
+        ) THEN RAISE(ABORT, 'STATUS_EVENT_BASIS_ORGANIZATION_MISMATCH') END;
+        SELECT CASE WHEN NEW.admin_operation IS NOT NULL
+          AND NEW.admin_operation NOT IN ('EVENT_ADD','TIME_CORRECTION','STATUS_CORRECTION')
+          THEN RAISE(ABORT, 'INVALID_ADMIN_OPERATION') END;
+        SELECT CASE WHEN NEW.source != 'ADMIN' AND (
+          NEW.admin_operation IS NOT NULL OR NEW.basis_event_id IS NOT NULL
+          OR NEW.correction_of_event_id IS NOT NULL
+        ) THEN RAISE(ABORT, 'ADMIN_FIELDS_REQUIRE_ADMIN_SOURCE') END;
+        SELECT CASE WHEN NEW.admin_operation = 'EVENT_ADD' AND NEW.correction_of_event_id IS NOT NULL
+          THEN RAISE(ABORT, 'EVENT_ADD_CANNOT_REPLACE') END;
+        SELECT CASE WHEN NEW.admin_operation = 'TIME_CORRECTION' AND (
+          NEW.correction_of_event_id IS NULL OR NEW.basis_event_id IS NULL OR NOT EXISTS (
+            SELECT 1 FROM employee_status_events original
+            WHERE original.id = NEW.correction_of_event_id
+              AND original.organization_id = NEW.organization_id
+              AND original.employee_id = NEW.employee_id AND original.company_id = NEW.company_id
+              AND original.status_date = NEW.status_date AND original.event_type = NEW.event_type
+              AND original.site_name IS NEW.site_name
+              AND original.expected_end_time IS NEW.expected_end_time
+          )
+        ) THEN RAISE(ABORT, 'INVALID_TIME_CORRECTION') END;
       END`),
-    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_leaves_validate_tenant_v1
+    db.prepare('DROP TRIGGER IF EXISTS employee_leaves_validate_tenant_v1'),
+    db.prepare('DROP TRIGGER IF EXISTS employee_leaves_validate_tenant_v2'),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS employee_leaves_validate_tenant_v2
       BEFORE INSERT ON employee_leaves BEGIN
         SELECT CASE WHEN NOT EXISTS (
           SELECT 1 FROM fms_companies c JOIN fms_users employee ON employee.id = NEW.employee_id
           JOIN fms_users actor ON actor.id = NEW.created_by_user_id
           WHERE c.id = NEW.company_id AND c.organization_id = NEW.organization_id
-            AND employee.organization_id = NEW.organization_id AND employee.company_id = NEW.company_id
+            AND employee.organization_id = NEW.organization_id
             AND (actor.organization_id = NEW.organization_id OR actor.role = 'PLATFORM_ADMIN')
         ) THEN RAISE(ABORT, 'LEAVE_ORGANIZATION_MISMATCH') END;
       END`),

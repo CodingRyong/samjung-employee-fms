@@ -11,7 +11,11 @@ type Employee = {
   isActive: boolean; mustChangePassword: boolean;
 };
 type FormState = { id?: number; name: string; loginId: string; password: string; companyId: number; isActive: boolean };
-type EmployeeData = { employees: Employee[]; companies: Company[] };
+type Pagination = { page: number; pageSize: number; total: number; pageCount: number };
+type CompanyCount = { companyId: number; total: number; active: number; inactive: number };
+type EmployeeData = {
+  employees: Employee[]; companies: Company[]; companyCounts: CompanyCount[]; pagination: Pagination;
+};
 
 const emptyForm: FormState = { name: '', loginId: '', password: '', companyId: 0, isActive: true };
 
@@ -24,8 +28,13 @@ export function EmployeeManagement() {
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
   const [hasLoaded, setHasLoaded] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [companyFilter, setCompanyFilter] = useState(0);
+  const [companyCounts, setCompanyCounts] = useState<CompanyCount[]>([]);
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<Pagination>({ page: 1, pageSize: 30, total: 0, pageCount: 1 });
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [reason, setReason] = useState('');
   const [deleteReason, setDeleteReason] = useState('');
@@ -33,6 +42,7 @@ export function EmployeeManagement() {
   const [deleteRequestKey, setDeleteRequestKey] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const handledEmployeeParam = useRef(false);
+  const requestVersion = useRef(0);
   const dialogMode: 'form' | 'delete' | null = !open ? null : deleteConfirm ? 'delete' : 'form';
   const dialogPresence = useDialogPresence(dialogMode);
   const [dialogRef, onDialogKeyDown] = useAccessibleDialog(dialogPresence.mounted, () => {
@@ -41,14 +51,19 @@ export function EmployeeManagement() {
     else setOpen(false);
   }, dialogPresence.value);
 
-  const requestEmployees = useCallback(async (): Promise<EmployeeData | null> => {
-    const response = await fetch('/api/owner/employees', { cache: 'no-store' });
+  const requestEmployees = useCallback(async (filters: {
+    companyId: number; search: string; page: number;
+  }): Promise<EmployeeData | null> => {
+    const params = new URLSearchParams({ page: String(filters.page), pageSize: '30' });
+    if (filters.companyId) params.set('company', String(filters.companyId));
+    if (filters.search) params.set('search', filters.search);
+    const response = await fetch(`/api/owner/employees?${params}`, { cache: 'no-store' });
     if (response.status === 401) {
       window.location.assign('/');
       return null;
     }
     const data = await response.json().catch(() => ({})) as Partial<EmployeeData> & { error?: string };
-    if (!response.ok || !data.employees || !data.companies) {
+    if (!response.ok || !data.employees || !data.companies || !data.companyCounts || !data.pagination) {
       throw new Error(data.error ?? '직원 정보를 불러오지 못했습니다.');
     }
     return data as EmployeeData;
@@ -57,45 +72,69 @@ export function EmployeeManagement() {
   const applyEmployees = useCallback((data: EmployeeData) => {
     setEmployees(data.employees);
     setCompanies(data.companies);
+    setCompanyCounts(data.companyCounts);
+    setPagination(data.pagination);
+    setPage(data.pagination.page);
     setCompanyFilter((current) => current || data.companies.find((company) => company.status === 'ACTIVE')?.id
       || data.companies[0]?.id || 0);
     setLoadError('');
     setHasLoaded(true);
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (filters = {
+    companyId: companyFilter, search: debouncedSearch, page,
+  }) => {
+    const version = ++requestVersion.current;
+    await Promise.resolve();
+    if (version === requestVersion.current) setLoading(true);
     try {
-      const data = await requestEmployees();
-      if (data) applyEmployees(data);
+      const data = await requestEmployees(filters);
+      if (version === requestVersion.current && data) applyEmployees(data);
     } catch (requestError) {
-      setLoadError(requestError instanceof Error ? requestError.message : '직원 정보를 불러오지 못했습니다.');
+      if (version === requestVersion.current) {
+        setLoadError(requestError instanceof Error ? requestError.message : '직원 정보를 불러오지 못했습니다.');
+      }
+    } finally {
+      if (version === requestVersion.current) setLoading(false);
     }
-  }, [applyEmployees, requestEmployees]);
+  }, [applyEmployees, companyFilter, debouncedSearch, page, requestEmployees]);
 
   useEffect(() => {
-    let cancelled = false;
-    requestEmployees()
-      .then((data) => {
-        if (cancelled || !data) return;
-        applyEmployees(data);
-        if (!handledEmployeeParam.current) {
-          handledEmployeeParam.current = true;
-          const id = Number(new URLSearchParams(window.location.search).get('employee'));
-          const employee = data.employees.find((item) => item.id === id);
-          if (employee) {
-            setCompanyFilter(employee.companyId);
-            setForm({ id: employee.id, name: employee.name, loginId: employee.loginId, password: '', companyId: employee.companyId, isActive: employee.isActive });
-            setReason('');
-            setRequestKey(crypto.randomUUID());
-            setOpen(true);
-          }
-        }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(), 0);
+    return () => window.clearTimeout(timer);
+  }, [load]);
+
+  useEffect(() => {
+    if (handledEmployeeParam.current) return;
+    handledEmployeeParam.current = true;
+    const id = Number(new URLSearchParams(window.location.search).get('employee'));
+    if (!Number.isInteger(id) || id < 1) return;
+    void fetch(`/api/owner/employees/${id}`, { cache: 'no-store' })
+      .then(async (response) => {
+        if (response.status === 401) { window.location.assign('/'); return null; }
+        const data = await response.json().catch(() => ({})) as { employee?: Employee & { deletedAt?: string | null }; error?: string };
+        if (!response.ok || !data.employee || data.employee.deletedAt) throw new Error(data.error ?? '직원 정보를 불러오지 못했습니다.');
+        return data.employee;
       })
-      .catch((requestError: unknown) => {
-        if (!cancelled) setLoadError(requestError instanceof Error ? requestError.message : '직원 정보를 불러오지 못했습니다.');
-      });
-    return () => { cancelled = true; };
-  }, [applyEmployees, requestEmployees]);
+      .then((employee) => {
+        if (!employee) return;
+        setCompanyFilter(employee.companyId);
+        setPage(1);
+        setForm({ id: employee.id, name: employee.name, loginId: employee.loginId, password: '', companyId: employee.companyId, isActive: employee.isActive });
+        setReason('');
+        setRequestKey(crypto.randomUUID());
+        setOpen(true);
+      })
+      .catch((requestError: unknown) => setLoadError(requestError instanceof Error ? requestError.message : '직원 정보를 불러오지 못했습니다.'));
+  }, []);
 
   function edit(employee: Employee) {
     setCompanyFilter(employee.companyId);
@@ -133,8 +172,11 @@ export function EmployeeManagement() {
       });
       const data = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? '직원 정보를 저장하지 못했습니다.');
-      await load();
+      await load({ companyId: form.companyId, search: '', page: 1 });
       setCompanyFilter(form.companyId);
+      setSearch('');
+      setDebouncedSearch('');
+      setPage(1);
       setOpen(false);
       window.history.replaceState({}, '', '/owner/employees');
     } catch (requestError) {
@@ -160,7 +202,8 @@ export function EmployeeManagement() {
       });
       const data = await response.json().catch(() => ({})) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? '직원을 삭제하지 못했습니다.');
-      await load();
+      await load({ companyId: companyFilter, search: debouncedSearch, page: 1 });
+      setPage(1);
       setDeleteConfirm(false);
       setOpen(false);
       window.history.replaceState({}, '', '/owner/employees');
@@ -171,19 +214,18 @@ export function EmployeeManagement() {
     }
   }
 
-  const companyEmployees = employees.filter((employee) => employee.companyId === companyFilter);
-  const normalizedSearch = search.trim().toLowerCase();
-  const filtered = companyEmployees.filter((employee) => employee.name.includes(search.trim()) || employee.loginId.includes(normalizedSearch));
   const selectedCompany = companies.find((company) => company.id === companyFilter);
+  const selectedCounts = companyCounts.find((count) => count.companyId === companyFilter);
 
   return (
     <main className="owner-page">
       <header className="owner-page-head compact"><div><span>직원관리</span><h1>직원 계정을 간단하게 관리하세요</h1><p>업무에 필요한 최소 정보만 저장합니다.</p></div><button className="header-primary" onClick={add} type="button">직원 추가</button></header>
       {loadError && <div className="load-error" role="alert"><span>{loadError}</span><button onClick={() => void load()} type="button">다시 시도</button></div>}
-      <section className="management-company-tabs" aria-label="회사별 직원 분류">{companies.map((company) => <button aria-pressed={companyFilter === company.id} className={companyFilter === company.id ? 'active' : ''} key={company.id} onClick={() => { setCompanyFilter(company.id); setSearch(''); }} type="button"><span>{company.name}{company.status === 'INACTIVE' ? ' · 비활성' : ''}</span><strong>{employees.filter((employee) => employee.companyId === company.id).length}<small>명</small></strong></button>)}</section>
+      <section className="management-company-tabs" aria-label="회사별 직원 분류">{companies.map((company) => <button aria-pressed={companyFilter === company.id} className={companyFilter === company.id ? 'active' : ''} key={company.id} onClick={() => { setCompanyFilter(company.id); setSearch(''); setDebouncedSearch(''); setPage(1); }} type="button"><span>{company.name}{company.status === 'INACTIVE' ? ' · 비활성' : ''}</span><strong>{companyCounts.find((count) => count.companyId === company.id)?.total ?? 0}<small>명</small></strong></button>)}</section>
       <section className="employee-list-section management-section">
-        <div className="list-toolbar"><div><h2>{selectedCompany?.name ?? '등록 직원'}</h2><span>사용 {companyEmployees.filter((item) => item.isActive).length}명 · 비활성 {companyEmployees.filter((item) => !item.isActive).length}명</span></div><label className="employee-search"><span aria-hidden="true">⌕</span><input aria-label="직원 이름 또는 아이디 검색" placeholder="직원 이름 또는 아이디" value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
-        <div aria-busy={!hasLoaded} className={`management-table data-table-motion ${hasLoaded ? 'is-loaded' : ''}`}><div className="management-head"><span>직원</span><span>로그인 아이디</span><span>소속 회사</span><span>사용 여부</span><span>관리</span></div>{!hasLoaded && !loadError && <div className="empty-list" role="status">직원 정보를 불러오는 중입니다…</div>}{hasLoaded && filtered.length === 0 && <div className="empty-list">등록된 직원이 없습니다.</div>}{filtered.map((employee) => <button aria-label={`${employee.name} 직원 정보 수정`} className={!employee.isActive ? 'inactive' : ''} key={employee.id} onClick={() => edit(employee)} type="button"><span className="employee-name"><i>{employee.name.slice(0, 1)}</i><b>{employee.name}</b></span><span>{employee.loginId}{employee.mustChangePassword && <em className="password-change-badge">변경 필요</em>}</span><span>{employee.companyName}</span><span><em className={employee.isActive ? 'active-state' : 'inactive-state'}>{employee.isActive ? '사용' : '비활성'}</em></span><span className="row-edit">수정하기</span></button>)}</div>
+        <div className="list-toolbar"><div><h2>{selectedCompany?.name ?? '등록 직원'}</h2><span>사용 {selectedCounts?.active ?? 0}명 · 비활성 {selectedCounts?.inactive ?? 0}명</span></div><label className="employee-search"><span aria-hidden="true">⌕</span><input aria-label="직원 이름 또는 아이디 검색" placeholder="직원 이름 또는 아이디" value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
+        <div aria-busy={loading} className={`management-table data-table-motion ${hasLoaded ? 'is-loaded' : ''}`}><div className="management-head"><span>직원</span><span>로그인 아이디</span><span>소속 회사</span><span>사용 여부</span><span>관리</span></div>{!hasLoaded && !loadError && <div className="empty-list" role="status">직원 정보를 불러오는 중입니다…</div>}{hasLoaded && employees.length === 0 && <div className="empty-list">{debouncedSearch ? '검색 결과가 없습니다.' : '등록된 직원이 없습니다.'}</div>}{employees.map((employee) => <div className={`management-row ${!employee.isActive ? 'inactive' : ''}`} key={employee.id}><a aria-label={`${employee.name} 직원 상세 보기`} className="employee-name" href={`/owner/employees/${employee.id}`}><i>{employee.name.slice(0, 1)}</i><b>{employee.name}</b></a><span>{employee.loginId}{employee.mustChangePassword && <em className="password-change-badge">변경 필요</em>}</span><span>{employee.companyName}</span><span><em className={employee.isActive ? 'active-state' : 'inactive-state'}>{employee.isActive ? '사용' : '비활성'}</em></span><button className="row-edit" onClick={() => edit(employee)} type="button">수정하기</button></div>)}</div>
+        {pagination.pageCount > 1 && <nav aria-label="직원 목록 페이지 이동" className="pagination"><button disabled={loading || pagination.page <= 1} onClick={() => setPage(pagination.page - 1)} type="button">이전</button><span>{pagination.page} / {pagination.pageCount} · 총 {pagination.total}명</span><button disabled={loading || pagination.page >= pagination.pageCount} onClick={() => setPage(pagination.page + 1)} type="button">다음</button></nav>}
       </section>
 
       {dialogPresence.value && <div className={`modal-backdrop ${dialogPresence.value === 'delete' ? 'destructive-backdrop' : ''}`} data-state={dialogPresence.state} onMouseDown={(event) => {

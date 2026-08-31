@@ -4,13 +4,13 @@ import {
   employeeTransitionError,
   eventForAdminStatus,
   statusAfterEvent,
-  workStatusFromEvent,
   type EmployeeAction,
   type OwnerStatusCode,
   type StatusEventSource,
   type StatusEventType,
   type WorkStatusCode,
 } from '@/app/lib/fms-domain';
+import { RECORD_HEALTH_LABELS, summarizeAttendanceDay } from '@/app/lib/attendance-summary';
 import {
   ensureSimpleDatabase,
   getSimpleD1,
@@ -22,17 +22,24 @@ import {
 
 type EventRow = {
   id: number;
+  company_id: number;
   event_type: StatusEventType;
   occurred_at: string;
+  created_at: string;
   source: StatusEventSource;
   note: string;
   site_name: string | null;
   expected_end_time: string | null;
+  correction_of_event_id: number | null;
+  basis_event_id: number | null;
+  admin_operation: 'EVENT_ADD' | 'TIME_CORRECTION' | 'STATUS_CORRECTION' | null;
   actor_name: string;
 };
 
 type LeaveRow = {
   id: number;
+  company_id: number;
+  leave_type: 'FULL_DAY';
   created_at: string;
   updated_at: string;
   source: StatusEventSource;
@@ -42,10 +49,12 @@ type LeaveRow = {
 
 type StatusContext = {
   eventRows: EventRow[];
+  basisEvent: EventRow | null;
   lastEvent: EventRow | null;
   leave: LeaveRow | null;
   workStatus: WorkStatusCode;
   displayStatus: OwnerStatusCode;
+  factualWorkEventCount: number;
 };
 
 export class OperationError extends Error {
@@ -67,6 +76,12 @@ export function operationErrorResponse(error: unknown) {
   if (message.includes('STALE_LEAVE_CORRECTION')) {
     return { status: 409, error: '휴가 또는 근무 상태가 방금 변경되었습니다. 최신 상태를 확인한 뒤 다시 수정해 주세요.' };
   }
+  if (message.includes('INVALID_TIME_CORRECTION')) {
+    return { status: 409, error: '정정할 원본 이벤트가 변경되었습니다. 최신 기록을 확인해 주세요.' };
+  }
+  if (message.includes('ADMIN_FIELDS_REQUIRE_ADMIN_SOURCE') || message.includes('INVALID_ADMIN_OPERATION')) {
+    return { status: 409, error: '관리자 정정 정보가 올바르지 않습니다.' };
+  }
   if (message.includes('IDENTITY_MISMATCH') || message.includes('TARGET_MISMATCH')) {
     return { status: 409, error: '직원 또는 회사 정보를 확인할 수 없습니다.' };
   }
@@ -84,15 +99,16 @@ async function readStatusContext(
   statusDate: string,
 ): Promise<StatusContext> {
   const [events, leave] = await Promise.all([
-    db.prepare(`SELECT e.id, e.event_type, e.occurred_at, e.source, e.note,
-      e.site_name, e.expected_end_time, actor.name AS actor_name
+    db.prepare(`SELECT e.id, e.company_id, e.event_type, e.occurred_at, e.created_at, e.source, e.note,
+      e.site_name, e.expected_end_time, e.correction_of_event_id, e.basis_event_id,
+      e.admin_operation, actor.name AS actor_name
       FROM employee_status_events e
       JOIN fms_users actor ON actor.id = e.performed_by_user_id
         AND (actor.organization_id = e.organization_id OR actor.role = 'PLATFORM_ADMIN')
       WHERE e.organization_id = ? AND e.employee_id = ? AND e.status_date = ?
       ORDER BY e.occurred_at ASC, e.id ASC`)
       .bind(organizationId, employeeId, statusDate).all<EventRow>(),
-    db.prepare(`SELECT l.id, l.created_at, l.updated_at, l.source, l.memo,
+    db.prepare(`SELECT l.id, l.company_id, l.leave_type, l.created_at, l.updated_at, l.source, l.memo,
       actor.name AS actor_name
       FROM employee_leaves l
       JOIN fms_users actor ON actor.id = COALESCE(l.updated_by_user_id, l.created_by_user_id)
@@ -102,14 +118,34 @@ async function readStatusContext(
       ORDER BY l.id DESC LIMIT 1`).bind(organizationId, employeeId, statusDate).first<LeaveRow>(),
   ]);
   const eventRows = events.results;
-  const lastEvent = eventRows.at(-1) ?? null;
-  const workStatus = workStatusFromEvent(lastEvent?.event_type);
+  const summary = summarizeAttendanceDay({
+    statusDate,
+    today: koreanDate(),
+    events: eventRows.map((event) => ({
+      id: Number(event.id), eventType: event.event_type, occurredAt: event.occurred_at,
+      createdAt: event.created_at, source: event.source, note: event.note,
+      siteName: event.site_name, expectedEndTime: event.expected_end_time,
+      correctionOfEventId: event.correction_of_event_id == null ? null : Number(event.correction_of_event_id),
+      basisEventId: event.basis_event_id == null ? null : Number(event.basis_event_id),
+      adminOperation: event.admin_operation, actorName: event.actor_name,
+    })),
+    leave: leave ? {
+      id: Number(leave.id), leaveType: leave.leave_type, memo: leave.memo, source: leave.source,
+      updatedAt: leave.updated_at, actorName: leave.actor_name,
+    } : null,
+  });
+  const lastEventId = summary.lastEvent?.id;
+  const lastEvent = lastEventId == null ? null : eventRows.find((event) => Number(event.id) === lastEventId) ?? null;
+  const basisEvent = eventRows.toSorted((left, right) =>
+    right.created_at.localeCompare(left.created_at) || Number(right.id) - Number(left.id))[0] ?? null;
   return {
     eventRows,
+    basisEvent,
     lastEvent,
     leave: leave ?? null,
-    workStatus,
-    displayStatus: leave ? 'LEAVE' : workStatus,
+    workStatus: summary.workStatus,
+    displayStatus: summary.displayStatus,
+    factualWorkEventCount: summary.factualEvents.filter((event) => event.eventType !== 'STATUS_RESET').length,
   };
 }
 
@@ -305,15 +341,16 @@ export async function listOwnerDashboard(owner: AppUser, statusDate = koreanDate
       WHERE u.organization_id = ? AND u.role = 'EMPLOYEE' AND u.is_active = 1
         AND u.deleted_at IS NULL AND c.status = 'ACTIVE'
       ORDER BY c.name, u.name`).bind(owner.organizationId).all<DashboardEmployeeRow>(),
-    db.prepare(`SELECT e.employee_id, e.id, e.event_type, e.occurred_at, e.source, e.note,
-      e.site_name, e.expected_end_time, actor.name AS actor_name
+    db.prepare(`SELECT e.employee_id, e.id, e.company_id, e.event_type, e.occurred_at, e.created_at,
+      e.source, e.note, e.site_name, e.expected_end_time, e.correction_of_event_id,
+      e.basis_event_id, e.admin_operation, actor.name AS actor_name
       FROM employee_status_events e
       JOIN fms_users actor ON actor.id = e.performed_by_user_id
         AND (actor.organization_id = e.organization_id OR actor.role = 'PLATFORM_ADMIN')
       WHERE e.organization_id = ? AND e.status_date = ?
       ORDER BY e.employee_id, e.occurred_at ASC, e.id ASC`)
       .bind(owner.organizationId, statusDate).all<DashboardEventRow>(),
-    db.prepare(`SELECT l.employee_id, l.id, l.created_at, l.updated_at, l.source, l.memo,
+    db.prepare(`SELECT l.employee_id, l.id, l.company_id, l.leave_type, l.created_at, l.updated_at, l.source, l.memo,
       actor.name AS actor_name
       FROM employee_leaves l
       JOIN fms_users actor ON actor.id = COALESCE(l.updated_by_user_id, l.created_by_user_id)
@@ -324,8 +361,12 @@ export async function listOwnerDashboard(owner: AppUser, statusDate = koreanDate
     ownerCompanyAccess(owner),
   ]);
 
-  const latestEvents = new Map<number, DashboardEventRow>();
-  for (const event of events.results) latestEvents.set(Number(event.employee_id), event);
+  const eventsByEmployee = new Map<number, DashboardEventRow[]>();
+  for (const event of events.results) {
+    const employeeEvents = eventsByEmployee.get(Number(event.employee_id)) ?? [];
+    employeeEvents.push(event);
+    eventsByEmployee.set(Number(event.employee_id), employeeEvents);
+  }
   const leaveByEmployee = new Map(leaves.results.map((leave) => [Number(leave.employee_id), leave]));
   const currentTime = koreanTime();
   return {
@@ -341,10 +382,25 @@ export async function listOwnerDashboard(owner: AppUser, statusDate = koreanDate
     },
     companies,
     employees: employees.results.map((employee) => {
-      const event = latestEvents.get(Number(employee.id)) ?? null;
+      const employeeEvents = eventsByEmployee.get(Number(employee.id)) ?? [];
       const leave = leaveByEmployee.get(Number(employee.id)) ?? null;
-      const workStatus = workStatusFromEvent(event?.event_type);
-      const status: OwnerStatusCode = leave ? 'LEAVE' : workStatus;
+      const summary = summarizeAttendanceDay({
+        statusDate,
+        today: koreanDate(),
+        events: employeeEvents.map((event) => ({
+          id: Number(event.id), eventType: event.event_type, occurredAt: event.occurred_at,
+          createdAt: event.created_at, source: event.source, note: event.note,
+          siteName: event.site_name, expectedEndTime: event.expected_end_time,
+          correctionOfEventId: event.correction_of_event_id == null ? null : Number(event.correction_of_event_id),
+          basisEventId: event.basis_event_id == null ? null : Number(event.basis_event_id),
+          adminOperation: event.admin_operation, actorName: event.actor_name,
+        })),
+        leave: leave ? { id: Number(leave.id), leaveType: leave.leave_type, memo: leave.memo,
+          source: leave.source, updatedAt: leave.updated_at, actorName: leave.actor_name } : null,
+      });
+      const event = summary.lastEvent
+        ? employeeEvents.find((item) => Number(item.id) === summary.lastEvent?.id) ?? null : null;
+      const status: OwnerStatusCode = summary.displayStatus;
       return {
         id: Number(employee.id),
         name: employee.name,
@@ -362,6 +418,8 @@ export async function listOwnerDashboard(owner: AppUser, statusDate = koreanDate
         lastSource: leave?.source ?? event?.source ?? null,
         lastActorName: leave?.actor_name ?? event?.actor_name ?? null,
         lastNote: leave?.memo ?? event?.note ?? '',
+        recordHealth: summary.recordHealth,
+        recordHealthLabel: RECORD_HEALTH_LABELS[summary.recordHealth],
       };
     }),
   };
@@ -432,7 +490,7 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
     FROM fms_users u JOIN fms_companies c ON c.id = u.company_id
       AND c.organization_id = u.organization_id
     WHERE u.organization_id = ? AND u.id = ? AND u.role = 'EMPLOYEE'
-      AND u.deleted_at IS NULL`)
+      AND u.is_active = 1 AND u.deleted_at IS NULL`)
     .bind(owner.organizationId, input.employeeId).first<Record<string, unknown>>();
   if (!target) throw new OperationError('직원을 찾지 못했거나 관리 권한이 없습니다.', 404);
   if (await adminRequestAlreadyHandled(
@@ -445,6 +503,15 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
   const correctionTime = new Date();
   const statusDate = koreanDate(correctionTime);
   const context = await readStatusContext(db, owner.organizationId, input.employeeId, statusDate);
+  const basis = context.basisEvent;
+  const historicalCompanyId = Number(context.lastEvent?.company_id
+    ?? context.leave?.company_id ?? target.company_id);
+  if (input.status === 'LEAVE' && context.factualWorkEventCount > 0 && !context.leave) {
+    throw new OperationError('해당 날짜에 근무 기록이 있습니다. 휴가관리에서 충돌 내용을 확인한 뒤 등록해 주세요.', 409);
+  }
+  if (context.leave && input.status !== 'LEAVE') {
+    throw new OperationError('휴가일의 상태는 휴가관리에서 휴가를 취소한 뒤 변경해 주세요.', 409);
+  }
   const now = correctionTime.toISOString();
   const outside = input.status === 'OUTSIDE'
     ? outsideInput({ action: 'OUTSIDE_START', siteName: input.siteName,
@@ -454,6 +521,7 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
     status: context.displayStatus,
     statusDate,
     eventId: context.lastEvent?.id ?? null,
+    eventRevisionId: basis?.id ?? null,
     leaveId: context.leave?.id ?? null,
     leaveMemo: context.leave?.memo ?? null,
     leaveSource: context.leave?.source ?? null,
@@ -470,7 +538,7 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
 
   if (input.status === 'LEAVE') {
     statements.push(auditStatement(db, {
-      organizationId: owner.organizationId, companyId: Number(target.company_id),
+      organizationId: owner.organizationId, companyId: historicalCompanyId,
       actorUserId: owner.id, targetType: 'EMPLOYEE_LEAVE',
       targetId: input.employeeId, action: context.leave ? 'LEAVE_UPDATE' : 'LEAVE_REGISTER',
       requestKey: `${input.requestKey}_audit_leave`, before, after, reason: input.reason, createdAt: now,
@@ -484,7 +552,7 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
         (organization_id, company_id, employee_id, leave_date, leave_type, source, created_by_user_id,
           created_at, updated_by_user_id, updated_at, memo, request_key)
         VALUES (?, ?, ?, ?, 'FULL_DAY', 'ADMIN', ?, ?, ?, ?, ?, ?)`)
-        .bind(owner.organizationId, Number(target.company_id), input.employeeId, statusDate, owner.id, now,
+        .bind(owner.organizationId, historicalCompanyId, input.employeeId, statusDate, owner.id, now,
           owner.id, now, input.reason, `${input.requestKey}_leave`));
     }
     statements.push(db.prepare(`INSERT INTO daily_statuses
@@ -495,31 +563,16 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
         organization_id = excluded.organization_id`)
       .bind(owner.organizationId, input.employeeId, statusDate, now));
   } else {
-    if (context.leave) {
-      statements.push(auditStatement(db, {
-        organizationId: owner.organizationId, companyId: Number(target.company_id),
-        actorUserId: owner.id, targetType: 'EMPLOYEE_LEAVE',
-        targetId: input.employeeId, action: 'LEAVE_CANCEL',
-        requestKey: `${input.requestKey}_audit_leave_cancel`, before,
-        after: { leaveCancelled: true, statusDate, leaveId: context.leave.id,
-          previousMemo: context.leave.memo, cancelledAt: now },
-        reason: input.reason, createdAt: now,
-      }));
-      statements.push(db.prepare(`UPDATE employee_leaves SET cancelled_at = ?, cancellation_reason = ?,
-        cancelled_by_user_id = ?, updated_by_user_id = ?, updated_at = ?
-        WHERE organization_id = ? AND id = ? AND cancelled_at IS NULL`)
-        .bind(now, input.reason, owner.id, owner.id, now, owner.organizationId, context.leave.id));
-    }
     const eventType = eventForAdminStatus(input.status);
     statements.push(db.prepare(`INSERT INTO employee_status_events
       (organization_id, company_id, employee_id, event_type, status_date, occurred_at, created_at,
         performed_by_user_id, source, note, site_name, expected_end_time,
-        correction_of_event_id, request_key)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ADMIN', ?, ?, ?, ?, ?)`)
-      .bind(owner.organizationId, Number(target.company_id), input.employeeId,
+        correction_of_event_id, basis_event_id, admin_operation, request_key)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ADMIN', ?, ?, ?, ?, ?, 'STATUS_CORRECTION', ?)`)
+      .bind(owner.organizationId, historicalCompanyId, input.employeeId,
         eventType, statusDate, now, now,
         owner.id, input.reason, outside.siteName, outside.expectedEndTime,
-        context.lastEvent?.id ?? null, `${input.requestKey}_event`));
+        context.lastEvent?.id ?? null, basis?.id ?? null, `${input.requestKey}_event`));
     statements.push(db.prepare(`INSERT INTO daily_statuses
       (organization_id, user_id, status_date, status, site_name, expected_end_time, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -529,7 +582,7 @@ export async function correctEmployeeStatus(owner: AppUser, input: AdminStatusIn
       .bind(owner.organizationId, input.employeeId, statusDate,
         input.status, outside.siteName, outside.expectedEndTime, now));
     statements.push(auditStatement(db, {
-      organizationId: owner.organizationId, companyId: Number(target.company_id),
+      organizationId: owner.organizationId, companyId: historicalCompanyId,
       actorUserId: owner.id, targetType: 'EMPLOYEE_STATUS',
       targetId: input.employeeId, action: 'EMPLOYEE_STATUS_CORRECT',
       requestKey: `${input.requestKey}_audit_status`, before, after, reason: input.reason, createdAt: now,

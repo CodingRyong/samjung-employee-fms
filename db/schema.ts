@@ -266,6 +266,11 @@ export const employeeStatusEvents = sqliteTable('employee_status_events', {
   expectedEndTime: text('expected_end_time'),
   correctionOfEventId: integer('correction_of_event_id')
     .references((): AnySQLiteColumn => employeeStatusEvents.id),
+  basisEventId: integer('basis_event_id')
+    .references((): AnySQLiteColumn => employeeStatusEvents.id),
+  adminOperation: text('admin_operation', {
+    enum: ['EVENT_ADD', 'TIME_CORRECTION', 'STATUS_CORRECTION'],
+  }),
   requestKey: text('request_key').notNull(),
   legacyHistoryId: integer('legacy_history_id'),
   legacyStatusId: integer('legacy_status_id'),
@@ -276,6 +281,10 @@ export const employeeStatusEvents = sqliteTable('employee_status_events', {
     .on(table.organizationId, table.employeeId, table.statusDate, table.occurredAt),
   index('idx_employee_status_events_org_company_date')
     .on(table.organizationId, table.companyId, table.statusDate, table.eventType),
+  index('idx_employee_status_events_org_date_employee')
+    .on(table.organizationId, table.statusDate, table.employeeId, table.occurredAt),
+  uniqueIndex('idx_employee_status_events_time_correction_unique')
+    .on(table.correctionOfEventId).where(sql`${table.adminOperation} = 'TIME_CORRECTION'`),
   uniqueIndex('idx_employee_status_events_request_key').on(table.requestKey),
   uniqueIndex('idx_employee_status_events_legacy_history').on(table.legacyHistoryId),
   uniqueIndex('idx_employee_status_events_legacy_status').on(table.legacyStatusId),
@@ -305,6 +314,8 @@ export const employeeLeaves = sqliteTable('employee_leaves', {
   index('idx_employee_leaves_employee_date').on(table.employeeId, table.leaveDate),
   index('idx_employee_leaves_org_employee_date').on(table.organizationId, table.employeeId, table.leaveDate),
   index('idx_employee_leaves_org_company_date').on(table.organizationId, table.companyId, table.leaveDate),
+  index('idx_employee_leaves_org_date_employee_active')
+    .on(table.organizationId, table.leaveDate, table.employeeId).where(sql`${table.cancelledAt} IS NULL`),
   uniqueIndex('idx_employee_leaves_active_day').on(table.employeeId, table.leaveDate)
     .where(sql`${table.cancelledAt} IS NULL`),
   uniqueIndex('idx_employee_leaves_request_key').on(table.requestKey),
@@ -330,6 +341,7 @@ export const fmsAuditLogs = sqliteTable('fms_audit_logs', {
   index('idx_fms_audit_logs_target_created').on(table.targetType, table.targetId, table.createdAt),
   index('idx_fms_audit_logs_action_created').on(table.action, table.createdAt),
   index('idx_fms_audit_logs_org_created').on(table.organizationId, table.createdAt),
+  index('idx_fms_audit_logs_org_action_created').on(table.organizationId, table.action, table.createdAt),
   index('idx_fms_audit_logs_org_target_created')
     .on(table.organizationId, table.targetType, table.targetId, table.createdAt),
   uniqueIndex('idx_fms_audit_logs_request_key').on(table.requestKey),

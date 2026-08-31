@@ -4,20 +4,26 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { workStatusFromEvent } from '../app/lib/fms-domain.ts';
 
-const migration = readFileSync(new URL('../drizzle/0005_loud_mentor.sql', import.meta.url), 'utf8');
+const migrations = [
+  '0005_loud_mentor.sql',
+  '0006_freezing_colossus.sql',
+  '0007_skinny_wendell_vaughn.sql',
+  '0008_green_smasher.sql',
+  '0009_eager_lenny_balinger.sql',
+].map((name) => readFileSync(new URL(`../drizzle/${name}`, import.meta.url), 'utf8'));
 const runtimeSource = readFileSync(new URL('../db/simple-service.ts', import.meta.url), 'utf8');
 const runtimeTriggerSql = [...runtimeSource.matchAll(
   /db\.prepare\(`(CREATE TRIGGER IF NOT EXISTS[\s\S]*?)`\),/g,
 )].map((match) => match[1]);
-const phase1TriggerSql = runtimeTriggerSql.slice(0, 13);
 
 function applyMigration(db: DatabaseSync) {
-  for (const statement of migration.split(/\s*--> statement-breakpoint\s*/)) {
-    if (statement.trim()) db.exec(statement);
+  for (const migration of migrations) {
+    for (const statement of migration.split(/\s*--> statement-breakpoint\s*/)) {
+      if (statement.trim()) db.exec(statement);
+    }
   }
   assert.ok(runtimeTriggerSql.length >= 13);
-  assert.equal(phase1TriggerSql.length, 13);
-  for (const statement of phase1TriggerSql) db.exec(statement);
+  for (const statement of runtimeTriggerSql) db.exec(statement);
 }
 
 function setupLegacyDatabase() {
@@ -127,6 +133,32 @@ function assertSqliteFailure(action: () => unknown, message: RegExp) {
     return true;
   });
 }
+
+test('Phase 3 컬럼 migration은 기존 이벤트 불변 trigger가 있어도 원본 행을 수정하지 않는다', () => {
+  const db = setupLegacyDatabase();
+  try {
+    for (const migration of migrations.slice(0, 2)) {
+      for (const statement of migration.split(/\s*--> statement-breakpoint\s*/)) {
+        if (statement.trim()) db.exec(statement);
+      }
+    }
+    const legacyAdminEventId = insertEvent(db, 2, 'CLOCK_IN', '2026-08-28',
+      '2026-08-28T00:00:00.000Z', 'ADMIN', 'legacy_admin_immutable1');
+    db.exec(`CREATE TRIGGER employee_status_events_no_update
+      BEFORE UPDATE ON employee_status_events
+      BEGIN SELECT RAISE(ABORT, 'STATUS_EVENTS_IMMUTABLE'); END`);
+    for (const migration of migrations.slice(2)) {
+      for (const statement of migration.split(/\s*--> statement-breakpoint\s*/)) {
+        if (statement.trim()) db.exec(statement);
+      }
+    }
+    const row = db.prepare('SELECT admin_operation FROM employee_status_events WHERE id = ?')
+      .get(legacyAdminEventId);
+    assert.equal(row?.admin_operation, null);
+  } finally {
+    db.close();
+  }
+});
 
 test('0005 migration을 기존 스키마에 적용하고 이력·휴가·권한을 무손실 백필한다', () => {
   const db = setupLegacyDatabase();

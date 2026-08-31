@@ -29,6 +29,11 @@ type DashboardData = {
   companies: Company[];
   dateLabel: string;
   refreshedAt: string;
+  reviewIssues?: { statusDate: string; employeeId: number; employeeName: string; companyName: string;
+    recordHealth: string; recordHealthLabel: string }[];
+  reviewIssueCount?: number;
+  reviewFrom?: string;
+  reviewTo?: string;
 };
 const statusCodes: OwnerStatusCode[] = ['WORKING', 'OUTSIDE', 'OFF_WORK', 'LEAVE', 'UNREGISTERED'];
 
@@ -54,6 +59,9 @@ export function OwnerDashboard() {
   const [loadError, setLoadError] = useState('');
   const [hasLoaded, setHasLoaded] = useState(false);
   const [recentlyUpdatedIds, setRecentlyUpdatedIds] = useState<Set<number>>(() => new Set());
+  const [reviewIssues, setReviewIssues] = useState<NonNullable<DashboardData['reviewIssues']>>([]);
+  const [reviewIssueCount, setReviewIssueCount] = useState(0);
+  const [reviewRange, setReviewRange] = useState({ from: '', to: '' });
   const employeesSnapshotRef = useRef<EmployeeRow[]>([]);
   const highlightTimerRef = useRef<number | null>(null);
   const requestVersionRef = useRef(0);
@@ -81,6 +89,9 @@ export function OwnerDashboard() {
     setEmployees(data.employees);
     setCompanies(data.companies);
     setRefreshedAt(data.refreshedAt);
+    setReviewIssues(data.reviewIssues ?? []);
+    setReviewIssueCount(data.reviewIssueCount ?? 0);
+    setReviewRange({ from: data.reviewFrom ?? '', to: data.reviewTo ?? '' });
     setSelected((current) => current ? data.employees.find((item) => item.id === current.id) ?? null : null);
     setLoadError('');
     setHasLoaded(true);
@@ -199,6 +210,7 @@ export function OwnerDashboard() {
           <div className="status-chart-legend">{statusCodes.map((code) => <button aria-pressed={statusFilter === code} className={`${statusFilter === code ? 'active' : ''} legend-${statusClass(code)}`} key={code} onClick={() => setStatusFilter(code)} type="button"><i /><span>{STATUS_LABELS[code]}</span><strong>{counts[code]}<small>명</small></strong><em>{chart.percent(code)}%</em></button>)}</div>
         </div>
       </section>
+      <section className="dashboard-review" aria-labelledby="dashboard-review-title"><header><div><span>최근 7일</span><h2 id="dashboard-review-title">확인이 필요한 기록</h2></div><div className="dashboard-quick-actions"><a href="/owner/leaves">휴가 등록</a><a href={`/owner/history?tab=monthly&from=${reviewRange.from}&to=${reviewRange.to}&review=1`}>전체 검토 {reviewIssueCount}건</a></div></header>{reviewIssues.length === 0 ? <p>현재 확인이 필요한 근무기록이 없습니다.</p> : <ul>{reviewIssues.slice(0, 5).map((issue) => <li key={`${issue.employeeId}-${issue.statusDate}`}><a href={`/owner/history?tab=daily&date=${issue.statusDate}&employeeId=${issue.employeeId}&health=${issue.recordHealth}`}><span><strong>{issue.employeeName}</strong><small>{issue.companyName} · {issue.statusDate}</small></span><em>{issue.recordHealthLabel}</em></a></li>)}</ul>}</section>
       <section className="employee-list-section">
         <div className="list-toolbar"><div><h2>전체 직원 현황</h2><span>{filtered.length}명 표시</span></div><label className="employee-search"><span aria-hidden="true">⌕</span><input aria-label="직원 이름 검색" placeholder="직원 이름 검색" value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
         <div aria-busy={!hasLoaded} className={`employee-status-table data-table-motion ${hasLoaded ? 'is-loaded' : ''}`}>
@@ -210,7 +222,7 @@ export function OwnerDashboard() {
       </section>
       {dialogEmployee && <div className="modal-backdrop" data-state={selectedDialog.state} onMouseDown={(event) => {
         if (!saving && event.target === event.currentTarget) setSelected(null);
-      }} role="presentation"><section aria-labelledby="employee-detail-title" aria-modal="true" className="simple-modal employee-detail-modal" onKeyDown={onDialogKeyDown} ref={dialogRef} role="dialog" tabIndex={-1}><button aria-label="닫기" className="modal-close" disabled={saving} onClick={() => setSelected(null)} type="button">×</button><span className="modal-eyebrow">직원 현재상태</span><h2 id="employee-detail-title">{dialogEmployee.name}</h2><p>{dialogEmployee.companyName}</p><dl className="detail-list"><div><dt>현재상태</dt><dd><em className={`status-badge badge-${statusClass(dialogEmployee.status)}`}>{STATUS_LABELS[dialogEmployee.status]}</em></dd></div><div><dt>변경시간</dt><dd>{dialogEmployee.updatedTime ?? '오늘 미등록'}</dd></div>{dialogEmployee.lastActorName && <div><dt>최근 변경</dt><dd>{dialogEmployee.lastActorName}{dialogEmployee.lastSource === 'ADMIN' ? ' · 관리자 수정' : ''}</dd></div>}{dialogEmployee.status === 'OUTSIDE' && <><div><dt>외근 현장</dt><dd>{dialogEmployee.siteName}</dd></div><div><dt>종료예정</dt><dd>{dialogEmployee.expectedEndTime}{dialogEmployee.overdue && <em className="overdue-badge">예정시간 초과</em>}</dd></div></>}</dl><div className="owner-status-edit"><h3>상태 직접 변경</h3><div className="four-status-buttons">{statusCodes.map((code) => <button className={editStatus === code ? `active ${statusClass(code)}` : ''} key={code} onClick={() => setEditStatus(code)} type="button">{STATUS_LABELS[code]}</button>)}</div>{editStatus === 'OUTSIDE' && <div className="outside-fields"><label>현장명<input maxLength={80} placeholder="예: 강남 OO빌딩" value={siteName} onChange={(event) => setSiteName(event.target.value)} /></label><label>예상 종료시간<input type="time" value={expectedEndTime} onChange={(event) => setExpectedEndTime(event.target.value)} /></label></div>}{editStatus === 'UNREGISTERED' && <p className="status-reset-note">저장하면 오늘 상태만 미등록으로 되돌리고 이전 기록과 관리자 수정 이력은 보존합니다.</p>}<label className="correction-reason">수정 사유 <span>필수</span><textarea autoFocus={editStatus !== 'OUTSIDE'} maxLength={300} placeholder="예: 현장 연락을 확인하여 출근 시간 정정" value={reason} onChange={(event) => setReason(event.target.value)} /></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="wide-primary" disabled={saving || reason.trim().length < 2} onClick={() => void saveStatus()} type="button">{saving ? '저장 중…' : '상태 변경 저장'}</button><a className="edit-employee-link" href={`/owner/employees?employee=${dialogEmployee.id}`}>직원정보 수정</a></div></section></div>}
+      }} role="presentation"><section aria-labelledby="employee-detail-title" aria-modal="true" className="simple-modal employee-detail-modal" onKeyDown={onDialogKeyDown} ref={dialogRef} role="dialog" tabIndex={-1}><button aria-label="닫기" className="modal-close" disabled={saving} onClick={() => setSelected(null)} type="button">×</button><span className="modal-eyebrow">직원 현재상태</span><h2 id="employee-detail-title">{dialogEmployee.name}</h2><p>{dialogEmployee.companyName}</p><dl className="detail-list"><div><dt>현재상태</dt><dd><em className={`status-badge badge-${statusClass(dialogEmployee.status)}`}>{STATUS_LABELS[dialogEmployee.status]}</em></dd></div><div><dt>변경시간</dt><dd>{dialogEmployee.updatedTime ?? '오늘 미등록'}</dd></div>{dialogEmployee.lastActorName && <div><dt>최근 변경</dt><dd>{dialogEmployee.lastActorName}{dialogEmployee.lastSource === 'ADMIN' ? ' · 관리자 수정' : ''}</dd></div>}{dialogEmployee.status === 'OUTSIDE' && <><div><dt>외근 현장</dt><dd>{dialogEmployee.siteName}</dd></div><div><dt>종료예정</dt><dd>{dialogEmployee.expectedEndTime}{dialogEmployee.overdue && <em className="overdue-badge">예정시간 초과</em>}</dd></div></>}</dl><div className="owner-status-edit"><h3>상태 직접 변경</h3>{dialogEmployee.status === 'LEAVE' && <p className="status-reset-note">휴가 상태는 휴가관리에서 취소 또는 수정해 주세요. <a href="/owner/leaves">휴가관리로 이동</a></p>}<div className="four-status-buttons">{statusCodes.map((code) => <button className={editStatus === code ? `active ${statusClass(code)}` : ''} disabled={dialogEmployee.status === 'LEAVE'} key={code} onClick={() => setEditStatus(code)} type="button">{STATUS_LABELS[code]}</button>)}</div>{editStatus === 'OUTSIDE' && dialogEmployee.status !== 'LEAVE' && <div className="outside-fields"><label>현장명<input maxLength={80} placeholder="예: 강남 OO빌딩" value={siteName} onChange={(event) => setSiteName(event.target.value)} /></label><label>예상 종료시간<input type="time" value={expectedEndTime} onChange={(event) => setExpectedEndTime(event.target.value)} /></label></div>}{editStatus === 'UNREGISTERED' && <p className="status-reset-note">저장하면 오늘 상태만 미등록으로 되돌리고 이전 기록과 관리자 수정 이력은 보존합니다.</p>}<label className="correction-reason">수정 사유 <span>필수</span><textarea autoFocus={editStatus !== 'OUTSIDE' && dialogEmployee.status !== 'LEAVE'} disabled={dialogEmployee.status === 'LEAVE'} maxLength={300} placeholder="예: 현장 연락을 확인하여 출근 시간 정정" value={reason} onChange={(event) => setReason(event.target.value)} /></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="wide-primary" disabled={saving || dialogEmployee.status === 'LEAVE' || reason.trim().length < 2} onClick={() => void saveStatus()} type="button">{saving ? '저장 중…' : '상태 변경 저장'}</button><div className="employee-modal-links"><a className="edit-employee-link" href={`/owner/employees/${dialogEmployee.id}`}>직원 상세 보기</a><a className="edit-employee-link" href={`/owner/employees?employee=${dialogEmployee.id}`}>기본정보 수정</a></div></div></section></div>}
     </main>
   );
 }

@@ -51,21 +51,67 @@ async function handledAudit(
   return true;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   const auth = await ownerOrResponse();
   if (auth.response) return auth.response;
   await ensureSimpleDatabase();
   const db = getSimpleD1();
-  const [userRows, companies] = await Promise.all([
-    db.prepare(`SELECT u.id, u.name, u.login_id, u.company_id, u.is_active,
+  const searchParams = new URL(request.url).searchParams;
+  const search = searchParams.get('search')?.trim().slice(0, 50) ?? '';
+  const companyId = /^\d+$/.test(searchParams.get('company') ?? '')
+    ? Number(searchParams.get('company')) : null;
+  const activeOnly = searchParams.get('active') === '1';
+  const requestedPage = /^\d+$/.test(searchParams.get('page') ?? '')
+    ? Number(searchParams.get('page')) : 1;
+  const requestedPageSizeValue = searchParams.get('pageSize') ?? searchParams.get('limit');
+  const requestedPageSize = /^\d+$/.test(requestedPageSizeValue ?? '')
+    ? Number(requestedPageSizeValue) : 30;
+  const pageSize = Math.min(50, Math.max(1, requestedPageSize));
+  const conditions = ["u.organization_id = ?", "u.role = 'EMPLOYEE'", 'u.deleted_at IS NULL'];
+  const params: unknown[] = [auth.user.organizationId];
+  if (companyId != null) { conditions.push('u.company_id = ?'); params.push(companyId); }
+  if (activeOnly) conditions.push('u.is_active = 1');
+  if (search) {
+    conditions.push('(u.name LIKE ? OR u.login_id LIKE ?)');
+    params.push(`%${search}%`, `%${search.toLowerCase()}%`);
+  }
+  const [countRow, companies, companyCountRows] = await Promise.all([
+    db.prepare(`SELECT COUNT(*) AS total
+      FROM fms_users u JOIN fms_companies c ON c.id = u.company_id
+        AND c.organization_id = u.organization_id
+      WHERE ${conditions.join(' AND ')}`).bind(...params).first<{ total: number }>(),
+    ownerCompanyAccess(auth.user, true),
+    db.prepare(`SELECT c.id AS company_id, COUNT(u.id) AS total,
+        COALESCE(SUM(CASE WHEN u.is_active = 1 THEN 1 ELSE 0 END), 0) AS active,
+        COALESCE(SUM(CASE WHEN u.is_active = 0 THEN 1 ELSE 0 END), 0) AS inactive
+      FROM fms_companies c
+      LEFT JOIN fms_users u ON u.company_id = c.id AND u.organization_id = c.organization_id
+        AND u.role = 'EMPLOYEE' AND u.deleted_at IS NULL
+      WHERE c.organization_id = ?
+      GROUP BY c.id ORDER BY c.name, c.id`)
+      .bind(auth.user.organizationId).all<Record<string, unknown>>(),
+  ]);
+  const total = Number(countRow?.total ?? 0);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(Math.max(1, requestedPage), pageCount);
+  const userRows = await db.prepare(`SELECT u.id, u.name, u.login_id, u.company_id, u.is_active,
       u.must_change_password, c.name AS company_name
       FROM fms_users u JOIN fms_companies c ON c.id = u.company_id
         AND c.organization_id = u.organization_id
-      WHERE u.organization_id = ? AND u.role = 'EMPLOYEE' AND u.deleted_at IS NULL
-      ORDER BY u.is_active DESC, c.id, u.name`).bind(auth.user.organizationId).all<Record<string, unknown>>(),
-    ownerCompanyAccess(auth.user, true),
-  ]);
-  return NextResponse.json({ employees: userRows.results.map(safeEmployee), companies });
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY u.is_active DESC, c.id, u.name, u.id LIMIT ? OFFSET ?`)
+    .bind(...params, pageSize, (page - 1) * pageSize).all<Record<string, unknown>>();
+  return NextResponse.json({
+    employees: userRows.results.map(safeEmployee),
+    companies,
+    companyCounts: companyCountRows.results.map((row) => ({
+      companyId: Number(row.company_id),
+      total: Number(row.total),
+      active: Number(row.active),
+      inactive: Number(row.inactive),
+    })),
+    pagination: { page, pageSize, total, pageCount },
+  });
 }
 
 export async function POST(request: Request) {

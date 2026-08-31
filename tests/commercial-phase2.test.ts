@@ -12,6 +12,9 @@ const migration3 = sqlFile('0003_perpetual_malice.sql');
 const migration4 = sqlFile('0004_eminent_shaman.sql');
 const migration5 = sqlFile('0005_loud_mentor.sql');
 const migration6 = sqlFile('0006_freezing_colossus.sql');
+const migration7 = sqlFile('0007_skinny_wendell_vaughn.sql');
+const migration8 = sqlFile('0008_green_smasher.sql');
+const migration9 = sqlFile('0009_eager_lenny_balinger.sql');
 const runtimeSource = readFileSync(new URL('../db/simple-service.ts', import.meta.url), 'utf8');
 const allRuntimeTriggers = [...runtimeSource.matchAll(
   /db\.prepare\(`(CREATE TRIGGER IF NOT EXISTS[\s\S]*?)`\),/g,
@@ -63,6 +66,9 @@ function legacyDatabase(withOrphan = false) {
 function migratedTenantDatabase() {
   const db = legacyDatabase();
   apply(db, migration6);
+  apply(db, migration7);
+  apply(db, migration8);
+  apply(db, migration9);
   for (const trigger of allRuntimeTriggers) db.exec(trigger);
   db.exec(`
     INSERT INTO fms_organizations

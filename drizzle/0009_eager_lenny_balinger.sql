@@ -1,0 +1,2 @@
+CREATE INDEX `idx_employee_leaves_org_date_employee_active` ON `employee_leaves` (`organization_id`,`leave_date`,`employee_id`) WHERE "employee_leaves"."cancelled_at" IS NULL;--> statement-breakpoint
+CREATE INDEX `idx_fms_audit_logs_org_action_created` ON `fms_audit_logs` (`organization_id`,`action`,`created_at`);

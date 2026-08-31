@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { strFromU8, unzipSync } from 'fflate';
 import { Miniflare } from 'miniflare';
 
 const ORIGIN = 'http://localhost';
@@ -52,6 +53,19 @@ async function pageRequest(mf, pathname, cookie) {
   });
 }
 
+async function binaryRequest(mf, pathname, cookie) {
+  const response = await mf.dispatchFetch(`${ORIGIN}${pathname}`, {
+    headers: { accept: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', cookie },
+    redirect: 'manual',
+  });
+  return { response, status: response.status, bytes: new Uint8Array(await response.arrayBuffer()) };
+}
+
+function inlineColumnValues(sheetXml, column) {
+  const cell = new RegExp(`<c r="${column}\\d+" t="inlineStr"><is><t xml:space="preserve">([\\s\\S]*?)<\\/t><\\/is><\\/c>`, 'g');
+  return [...sheetXml.matchAll(cell)].map((match) => match[1]);
+}
+
 async function login(mf, loginId, password, redirectTo) {
   const result = await jsonRequest(mf, '/api/auth/login', {
     method: 'POST', body: { loginId, password },
@@ -89,7 +103,7 @@ async function createEmployee(mf, adminCookie, input) {
   });
 }
 
-test('Commercial Phase 2 HTTP/session tenant isolation and Phase 1 regression', async () => {
+test('Commercial Phase 2/3 HTTP tenant isolation, admin operations and core regression', async () => {
   const mf = new Miniflare({
     modules: builtServerModules(),
     compatibilityDate: '2026-05-15',
@@ -271,6 +285,13 @@ test('Commercial Phase 2 HTTP/session tenant isolation and Phase 1 regression', 
       },
     });
     assert.equal(leaveResult.status, 200, leaveResult.text);
+    const dashboardLeaveOverrideDenied = await jsonRequest(mf, '/api/owner/status', {
+      cookie: adminACookie, method: 'POST', body: {
+        employeeId: employeeALeaveId, status: 'WORKING', reason: '휴가 묵시 취소 차단 확인',
+        requestKey: 'leave_dashboard_override1',
+      },
+    });
+    assert.equal(dashboardLeaveOverrideDenied.status, 409, dashboardLeaveOverrideDenied.text);
     const employeeBClockIn = await jsonRequest(mf, '/api/today', {
       cookie: employeeBCookie, method: 'POST', body: {
         action: 'CLOCK_IN', requestKey: 'employee_b_clockin_1',
@@ -326,6 +347,273 @@ test('Commercial Phase 2 HTTP/session tenant isolation and Phase 1 regression', 
     assert.equal(auditA.json.items.every((item) => item.companyName !== 'Company B1'), true);
     assert.equal(auditB.json.items.every((item) => item.companyName !== 'Company A1'), true);
 
+    const phase3Employee = await createEmployee(mf, adminACookie, {
+      name: 'Employee Phase3', loginId: 'employee_phase3_http', password: 'EmployeeP12345',
+      companyId: companyA1, requestKey: 'create_employee_p301',
+    });
+    assert.equal(phase3Employee.status, 201, phase3Employee.text);
+    const phase3EmployeeId = Number(phase3Employee.json.id);
+    const boundedEmployeeSearch = await jsonRequest(mf,
+      '/api/owner/employees?search=Employee%20Phase3&active=1&limit=1', { cookie: adminACookie });
+    assert.equal(boundedEmployeeSearch.status, 200, boundedEmployeeSearch.text);
+    assert.deepEqual(boundedEmployeeSearch.json.employees.map((employee) => employee.id), [phase3EmployeeId]);
+    assert.deepEqual(boundedEmployeeSearch.json.pagination, {
+      page: 1, pageSize: 1, total: 1, pageCount: 1,
+    });
+    const companyAEmployeeCount = boundedEmployeeSearch.json.companyCounts
+      .find((count) => count.companyId === companyA1);
+    assert.ok(companyAEmployeeCount.total >= 3);
+    assert.equal(companyAEmployeeCount.total,
+      companyAEmployeeCount.active + companyAEmployeeCount.inactive);
+    const todayStatusDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' }).format(new Date());
+    const statusDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' })
+      .format(new Date(Date.now() - 86_400_000));
+    const tomorrowStatusDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul' })
+      .format(new Date(Date.now() + 86_400_000));
+    const clockInPayload = {
+      kind: 'ADD_EVENT', employeeId: phase3EmployeeId, statusDate, eventType: 'CLOCK_IN',
+      time: '09:00', reason: '통합 테스트 누락 출근 추가', requestKey: 'phase3_clock_in_0001',
+    };
+    const clockIn = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: clockInPayload,
+    });
+    assert.equal(clockIn.status, 200, clockIn.text);
+    const replayedClockIn = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: clockInPayload,
+    });
+    assert.equal(replayedClockIn.status, 200, replayedClockIn.text);
+    assert.equal(replayedClockIn.json.replayed, true);
+    const changedReplay = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: { ...clockInPayload, time: '09:05' },
+    });
+    assert.equal(changedReplay.status, 409, changedReplay.text);
+    const missingCorrectionReason = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: {
+        ...clockInPayload, reason: '', requestKey: 'phase3_missing_reason1',
+      },
+    });
+    assert.equal(missingCorrectionReason.status, 400, missingCorrectionReason.text);
+    const futureCorrection = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: {
+        kind: 'ADD_EVENT', employeeId: phase3EmployeeId, statusDate: tomorrowStatusDate,
+        eventType: 'CLOCK_IN', time: '09:00', reason: '미래 근무 사실 등록 차단 확인',
+        requestKey: 'phase3_future_event01',
+      },
+    });
+    assert.equal(futureCorrection.status, 400, futureCorrection.text);
+    const clockOut = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: {
+        kind: 'ADD_EVENT', employeeId: phase3EmployeeId, statusDate, eventType: 'CLOCK_OUT',
+        time: '18:00', reason: '통합 테스트 누락 퇴근 추가', requestKey: 'phase3_clock_out_001',
+      },
+    });
+    assert.equal(clockOut.status, 200, clockOut.text);
+    const dailyBeforeCorrection = await jsonRequest(mf,
+      `/api/owner/work-records?view=daily&date=${statusDate}&employeeId=${phase3EmployeeId}`,
+      { cookie: adminACookie });
+    assert.equal(dailyBeforeCorrection.status, 200, dailyBeforeCorrection.text);
+    assert.equal(dailyBeforeCorrection.json.items[0].firstClockIn, '09:00');
+    const originalClockIn = dailyBeforeCorrection.json.items[0].timeline.find(
+      (item) => item.eventType === 'CLOCK_IN' && item.effective,
+    );
+    const timeCorrection = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: {
+        kind: 'TIME_CORRECTION', employeeId: phase3EmployeeId, statusDate,
+        eventId: originalClockIn.id, time: '08:55', reason: '출근 시각 확인 후 정정',
+        requestKey: 'phase3_time_fix_0001',
+      },
+    });
+    assert.equal(timeCorrection.status, 200, timeCorrection.text);
+    const dailyAfterCorrection = await jsonRequest(mf,
+      `/api/owner/work-records?view=daily&date=${statusDate}&employeeId=${phase3EmployeeId}`,
+      { cookie: adminACookie });
+    assert.equal(dailyAfterCorrection.json.items[0].firstClockIn, '08:55');
+    assert.equal(dailyAfterCorrection.json.items[0].timeline.some(
+      (item) => item.id === originalClockIn.id && item.effective === false,
+    ), true);
+    const statusCorrection = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: {
+        kind: 'STATUS_CORRECTION', employeeId: phase3EmployeeId, statusDate,
+        status: 'OFF_WORK', time: '18:05', reason: '최종 상태 확인 후 퇴근 정정',
+        requestKey: 'phase3_status_fix_001',
+      },
+    });
+    assert.equal(statusCorrection.status, 200, statusCorrection.text);
+    const earlyStatusCorrection = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: {
+        kind: 'STATUS_CORRECTION', employeeId: phase3EmployeeId, statusDate,
+        status: 'WORKING', time: '08:00', reason: '마지막 기록 이전 정정 차단 확인',
+        requestKey: 'phase3_status_early01',
+      },
+    });
+    assert.equal(earlyStatusCorrection.status, 409, earlyStatusCorrection.text);
+    const statusCorrectedRecords = await jsonRequest(mf,
+      `/api/owner/work-records?view=daily&date=${statusDate}&employeeId=${phase3EmployeeId}`,
+      { cookie: adminACookie });
+    assert.equal(statusCorrectedRecords.json.items[0].status, 'OFF_WORK');
+    assert.equal(statusCorrectedRecords.json.items[0].corrected, true);
+    const employeeCorrectionDenied = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: employeeACookie, method: 'POST', body: clockInPayload,
+    });
+    assert.equal(employeeCorrectionDenied.status, 403, employeeCorrectionDenied.text);
+    const crossTenantDetail = await jsonRequest(mf, `/api/owner/employees/${phase3EmployeeId}`,
+      { cookie: adminBCookie });
+    assert.equal(crossTenantDetail.status, 404, crossTenantDetail.text);
+    const tenantBRecords = await jsonRequest(mf,
+      `/api/owner/work-records?view=daily&date=${statusDate}`, { cookie: adminBCookie });
+    assert.equal(tenantBRecords.json.items.some((item) => item.employeeId === phase3EmployeeId), false);
+
+    const bLeaveBeforeResponse = await jsonRequest(mf,
+      `/api/owner/leaves?date=${todayStatusDate}&employeeId=${employeeBLeaveId}&state=ALL`,
+      { cookie: adminBCookie });
+    assert.equal(bLeaveBeforeResponse.status, 200, bLeaveBeforeResponse.text);
+    const bLeaveBefore = bLeaveBeforeResponse.json.items.find((item) => !item.cancelledAt);
+    assert.ok(bLeaveBefore);
+    const bAuditBeforeCross = await jsonRequest(mf, '/api/owner/audit', { cookie: adminBCookie });
+    const bAuditIdsBeforeCross = bAuditBeforeCross.json.items.map((item) => item.id);
+    const crossP3Correction = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: {
+        kind: 'ADD_EVENT', employeeId: employeeBId, statusDate: todayStatusDate,
+        eventType: 'CLOCK_OUT', time: '18:00', reason: '교차 조직 정정 차단',
+        requestKey: 'cross_p3_work_fix01',
+      },
+    });
+    assert.equal(crossP3Correction.status, 404, crossP3Correction.text);
+    const crossP3LeaveCreate = await jsonRequest(mf, '/api/owner/leaves', {
+      cookie: adminACookie, method: 'POST', body: {
+        employeeId: employeeBId, leaveDate: todayStatusDate, memo: '교차 등록',
+        reason: '교차 조직 휴가 등록 차단', requestKey: 'cross_p3_leave_add01',
+        confirmConflict: true,
+      },
+    });
+    assert.equal(crossP3LeaveCreate.status, 404, crossP3LeaveCreate.text);
+    for (const [method, requestKey] of [['PATCH', 'cross_p3_leave_edit1'], ['DELETE', 'cross_p3_leave_del01']]) {
+      const result = await jsonRequest(mf, '/api/owner/leaves', {
+        cookie: adminACookie, method, body: {
+          leaveId: bLeaveBefore.id, memo: '교차 변경', reason: '교차 조직 휴가 변경 차단', requestKey,
+        },
+      });
+      assert.equal(result.status, 404, `${method}: ${result.text}`);
+    }
+    const bLeaveAfterResponse = await jsonRequest(mf,
+      `/api/owner/leaves?date=${todayStatusDate}&employeeId=${employeeBLeaveId}&state=ALL`,
+      { cookie: adminBCookie });
+    const bLeaveAfter = bLeaveAfterResponse.json.items.find((item) => item.id === bLeaveBefore.id);
+    assert.deepEqual(
+      { memo: bLeaveAfter.memo, cancelledAt: bLeaveAfter.cancelledAt, updatedAt: bLeaveAfter.updatedAt },
+      { memo: bLeaveBefore.memo, cancelledAt: bLeaveBefore.cancelledAt, updatedAt: bLeaveBefore.updatedAt },
+    );
+    const bAuditAfterCross = await jsonRequest(mf, '/api/owner/audit', { cookie: adminBCookie });
+    assert.deepEqual(bAuditAfterCross.json.items.map((item) => item.id), bAuditIdsBeforeCross);
+
+    const conflictPayload = {
+      employeeId: phase3EmployeeId, leaveDate: statusDate, memo: '통합 충돌 휴가',
+      reason: '근무 사실 확인 후 충돌 추적', requestKey: 'phase3_leave_conflict1',
+    };
+    const conflictWarning = await jsonRequest(mf, '/api/owner/leaves', {
+      cookie: adminACookie, method: 'POST', body: conflictPayload,
+    });
+    assert.equal(conflictWarning.status, 409, conflictWarning.text);
+    assert.equal(conflictWarning.json.requiresConfirmation, true);
+    const conflictConfirmed = await jsonRequest(mf, '/api/owner/leaves', {
+      cookie: adminACookie, method: 'POST', body: { ...conflictPayload, confirmConflict: true },
+    });
+    assert.equal(conflictConfirmed.status, 200, conflictConfirmed.text);
+    const conflictReplay = await jsonRequest(mf, '/api/owner/leaves', {
+      cookie: adminACookie, method: 'POST', body: { ...conflictPayload, confirmConflict: true },
+    });
+    assert.equal(conflictReplay.status, 200, conflictReplay.text);
+    assert.equal(conflictReplay.json.replayed, true);
+    const changedLeaveReplay = await jsonRequest(mf, '/api/owner/leaves', {
+      cookie: adminACookie, method: 'POST', body: {
+        ...conflictPayload, memo: '변경된 충돌 휴가', confirmConflict: true,
+      },
+    });
+    assert.equal(changedLeaveReplay.status, 409, changedLeaveReplay.text);
+    const conflictRecords = await jsonRequest(mf,
+      `/api/owner/work-records?view=daily&date=${statusDate}&employeeId=${phase3EmployeeId}`,
+      { cookie: adminACookie });
+    assert.equal(conflictRecords.json.items[0].recordHealth, 'LEAVE_CONFLICT');
+    const correctionHistory = await jsonRequest(mf,
+      `/api/owner/work-records?view=corrections&employeeId=${phase3EmployeeId}`,
+      { cookie: adminACookie });
+    assert.equal(correctionHistory.status, 200, correctionHistory.text);
+    assert.ok(correctionHistory.json.items.some((item) => item.item === '이벤트 시간 정정'));
+
+    const month = statusDate.slice(0, 7);
+    const exportA = await binaryRequest(mf,
+      `/api/owner/work-records/export?month=${month}&company=${companyA1}`, adminACookie);
+    assert.equal(exportA.status, 200);
+    assert.match(exportA.response.headers.get('content-type'), /spreadsheetml/);
+    assert.match(exportA.response.headers.get('content-disposition'), /filename\*=UTF-8''/);
+    assert.equal(exportA.bytes[0], 0x50);
+    assert.equal(exportA.bytes[1], 0x4b);
+    const exportFiles = unzipSync(exportA.bytes);
+    const exportedXml = Object.entries(exportFiles)
+      .filter(([name]) => name.startsWith('xl/worksheets/'))
+      .map(([, bytes]) => strFromU8(bytes)).join('\n');
+    assert.match(exportedXml, /Employee Phase3/);
+    assert.doesNotMatch(exportedXml, /Employee B/);
+    assert.doesNotMatch(exportedXml, /Company B1/);
+    const exportSummaryXml = strFromU8(exportFiles['xl/worksheets/sheet1.xml']);
+    const exportEventXml = strFromU8(exportFiles['xl/worksheets/sheet2.xml']);
+    assert.ok(inlineColumnValues(exportSummaryXml, 'D').includes('08:55'));
+    assert.ok(inlineColumnValues(exportSummaryXml, 'E').includes('18:00'));
+    assert.ok(inlineColumnValues(exportEventXml, 'E').includes('08:55'));
+    assert.equal((await binaryRequest(mf, `/api/owner/work-records/export?month=${month}`, ownerCookie)).status, 403);
+    assert.equal((await binaryRequest(mf, `/api/owner/work-records/export?month=${month}`, employeeACookie)).status, 403);
+    assert.equal((await binaryRequest(mf, '/api/owner/work-records/export?month=2026-13', adminACookie)).status, 400);
+    assert.equal((await jsonRequest(mf, '/api/owner/work-records?view=daily&date=2026-99-99',
+      { cookie: adminACookie })).status, 400);
+    assert.equal((await jsonRequest(mf, '/api/owner/work-records?view=corrections&from=2026-09-01&to=2026-08-01',
+      { cookie: adminACookie })).status, 400);
+    assert.equal((await jsonRequest(mf, '/api/owner/leaves?month=2026-13',
+      { cookie: adminACookie })).status, 400);
+    const emptyExport = await binaryRequest(mf,
+      '/api/owner/work-records/export?month=1900-01', adminACookie);
+    assert.equal(emptyExport.status, 200);
+    const emptyFiles = unzipSync(emptyExport.bytes);
+    assert.deepEqual(inlineColumnValues(strFromU8(emptyFiles['xl/worksheets/sheet1.xml']), 'C'), ['회사']);
+    assert.deepEqual(inlineColumnValues(strFromU8(emptyFiles['xl/worksheets/sheet2.xml']), 'C'), ['회사']);
+
+    const leaveList = await jsonRequest(mf,
+      `/api/owner/leaves?month=${month}&employeeId=${phase3EmployeeId}&pageSize=50`, { cookie: adminACookie });
+    assert.equal(leaveList.status, 200, leaveList.text);
+    assert.equal(leaveList.json.pagination.pageSize, 49);
+    assert.equal(leaveList.json.items[0].workEventCount, 2);
+    const leaveId = Number(leaveList.json.items[0].id);
+    const updateLeave = await jsonRequest(mf, '/api/owner/leaves', {
+      cookie: adminACookie, method: 'PATCH', body: {
+        leaveId, memo: '메모 수정 완료', reason: '통합 테스트 휴가 메모 수정',
+        requestKey: 'phase3_leave_update01',
+      },
+    });
+    assert.equal(updateLeave.status, 200, updateLeave.text);
+    const updatedLeaveList = await jsonRequest(mf,
+      `/api/owner/leaves?month=${month}&employeeId=${phase3EmployeeId}`, { cookie: adminACookie });
+    assert.equal(updatedLeaveList.json.items[0].memo, '메모 수정 완료');
+    const cancelLeave = await jsonRequest(mf, '/api/owner/leaves', {
+      cookie: adminACookie, method: 'DELETE', body: {
+        leaveId, reason: '통합 테스트 휴가 취소', requestKey: 'phase3_leave_cancel01',
+      },
+    });
+    assert.equal(cancelLeave.status, 200, cancelLeave.text);
+    const activeLeavesAfterCancel = await jsonRequest(mf,
+      `/api/owner/leaves?month=${month}&employeeId=${phase3EmployeeId}&state=ACTIVE`,
+      { cookie: adminACookie });
+    assert.equal(activeLeavesAfterCancel.json.items.some((item) => item.id === leaveId), false);
+    const cancelledLeavesAfterCancel = await jsonRequest(mf,
+      `/api/owner/leaves?month=${month}&employeeId=${phase3EmployeeId}&state=CANCELLED`,
+      { cookie: adminACookie });
+    const cancelledLeave = cancelledLeavesAfterCancel.json.items.find((item) => item.id === leaveId);
+    assert.ok(cancelledLeave.cancelledAt);
+    assert.equal(cancelledLeave.cancellationReason, '통합 테스트 휴가 취소');
+    const recordsAfterLeaveCancel = await jsonRequest(mf,
+      `/api/owner/work-records?view=daily&date=${statusDate}&employeeId=${phase3EmployeeId}`,
+      { cookie: adminACookie });
+    assert.equal(recordsAfterLeaveCancel.json.items[0].leave, null);
+    assert.equal(recordsAfterLeaveCancel.json.items[0].status, 'OFF_WORK');
+
     const addCompanyA2 = await jsonRequest(mf, '/api/owner/companies', {
       cookie: adminACookie, method: 'POST', body: {
         name: 'Company A2', code: 'A2_HTTP', requestKey: 'company_a2_create_01',
@@ -335,6 +623,63 @@ test('Commercial Phase 2 HTTP/session tenant isolation and Phase 1 regression', 
     const companiesA = await jsonRequest(mf, '/api/owner/companies', { cookie: adminACookie });
     const companyA2 = companiesA.json.companies.find((item) => item.code === 'A2_HTTP');
     assert.ok(companyA2);
+    const mixedCompanyEmployee = await createEmployee(mf, adminACookie, {
+      name: 'Employee Mixed Company', loginId: 'employee_mixed_http', password: 'EmployeeM12345',
+      companyId: companyA1, requestKey: 'create_employee_mix01',
+    });
+    assert.equal(mixedCompanyEmployee.status, 201, mixedCompanyEmployee.text);
+    const mixedEmployeeId = Number(mixedCompanyEmployee.json.id);
+    const mixedInitialCookie = await login(mf, 'employee_mixed_http', 'EmployeeM12345', '/change-password');
+    const mixedCookieA1 = await changePassword(
+      mf, mixedInitialCookie, 'EmployeeM12345', 'EmployeeMNew12345', '/today',
+    );
+    assert.equal((await jsonRequest(mf, '/api/today', {
+      cookie: mixedCookieA1, method: 'POST', body: {
+        action: 'CLOCK_IN', requestKey: 'mixed_company_clockin1',
+      },
+    })).status, 200);
+    const mixedTransfer = await jsonRequest(mf, '/api/owner/employees', {
+      cookie: adminACookie, method: 'PATCH', body: {
+        id: mixedEmployeeId, name: 'Employee Mixed Company', loginId: 'employee_mixed_http',
+        companyId: companyA2.id, isActive: true, reason: '당일 회사 이동 검증',
+        requestKey: 'mixed_company_transfer1',
+      },
+    });
+    assert.equal(mixedTransfer.status, 200, mixedTransfer.text);
+    const mixedCookieA2 = await login(mf, 'employee_mixed_http', 'EmployeeMNew12345', '/today');
+    assert.equal((await jsonRequest(mf, '/api/today', {
+      cookie: mixedCookieA2, method: 'POST', body: {
+        action: 'CLOCK_OUT', requestKey: 'mixed_company_clockout1',
+      },
+    })).status, 200);
+    const mixedA1Records = await jsonRequest(mf,
+      `/api/owner/work-records?view=daily&date=${todayStatusDate}&company=${companyA1}&employeeId=${mixedEmployeeId}`,
+      { cookie: adminACookie });
+    const mixedA2Records = await jsonRequest(mf,
+      `/api/owner/work-records?view=daily&date=${todayStatusDate}&company=${companyA2.id}&employeeId=${mixedEmployeeId}`,
+      { cookie: adminACookie });
+    assert.equal(mixedA1Records.json.items.length, 1);
+    assert.equal(mixedA2Records.json.items.length, 1);
+    assert.equal(mixedA1Records.json.items[0].companyName, 'Company A1 → Company A2');
+    assert.deepEqual(mixedA1Records.json.items[0].timeline.map((item) => item.companyName),
+      ['Company A1', 'Company A2']);
+    const mixedExport = await binaryRequest(mf,
+      `/api/owner/work-records/export?month=${todayStatusDate.slice(0, 7)}&company=${companyA2.id}`,
+      adminACookie);
+    assert.equal(mixedExport.status, 200);
+    const mixedFiles = unzipSync(mixedExport.bytes);
+    const mixedSummaryXml = strFromU8(mixedFiles['xl/worksheets/sheet1.xml']);
+    const mixedEventXml = strFromU8(mixedFiles['xl/worksheets/sheet2.xml']);
+    assert.deepEqual(inlineColumnValues(mixedSummaryXml, 'C'), ['회사', 'Company A1 → Company A2']);
+    assert.deepEqual(inlineColumnValues(mixedEventXml, 'C'), ['회사', 'Company A1', 'Company A2']);
+    const mixedTransferBack = await jsonRequest(mf, '/api/owner/employees', {
+      cookie: adminACookie, method: 'PATCH', body: {
+        id: mixedEmployeeId, name: 'Employee Mixed Company', loginId: 'employee_mixed_http',
+        companyId: companyA1, isActive: true, reason: '당일 회사 이동 검증 원복',
+        requestKey: 'mixed_company_transfer2',
+      },
+    });
+    assert.equal(mixedTransferBack.status, 200, mixedTransferBack.text);
     const transferA = await jsonRequest(mf, '/api/owner/employees', {
       cookie: adminACookie, method: 'PATCH', body: {
         id: employeeAId, name: 'Employee A', loginId: 'employee_a_http', companyId: companyA2.id,
@@ -361,6 +706,29 @@ test('Commercial Phase 2 HTTP/session tenant isolation and Phase 1 regression', 
       },
     });
     assert.equal(deleteEmployee.status, 200, deleteEmployee.text);
+    const deletedEmployeeLeave = await jsonRequest(mf, '/api/owner/leaves', {
+      cookie: adminACookie, method: 'POST', body: {
+        employeeId: Number(disposableEmployee.json.id), leaveDate: todayStatusDate,
+        memo: '삭제 직원 등록 시도', reason: '삭제 직원 등록 차단 확인',
+        requestKey: 'deleted_employee_leave1',
+      },
+    });
+    assert.equal(deletedEmployeeLeave.status, 409, deletedEmployeeLeave.text);
+    const deletedEmployeeEvent = await jsonRequest(mf, '/api/owner/work-records/corrections', {
+      cookie: adminACookie, method: 'POST', body: {
+        kind: 'ADD_EVENT', employeeId: Number(disposableEmployee.json.id), statusDate: todayStatusDate,
+        eventType: 'CLOCK_IN', time: '00:00', reason: '삭제 직원 기록 차단 확인',
+        requestKey: 'deleted_employee_event1',
+      },
+    });
+    assert.equal(deletedEmployeeEvent.status, 409, deletedEmployeeEvent.text);
+    const deletedDashboardStatus = await jsonRequest(mf, '/api/owner/status', {
+      cookie: adminACookie, method: 'POST', body: {
+        employeeId: Number(disposableEmployee.json.id), status: 'WORKING',
+        reason: '삭제 직원 대시보드 직접 호출 차단', requestKey: 'deleted_dashboard_status1',
+      },
+    });
+    assert.equal(deletedDashboardStatus.status, 404, deletedDashboardStatus.text);
     const crossCompanyUpdate = await jsonRequest(mf, '/api/owner/companies', {
       cookie: adminBCookie, method: 'PATCH', body: {
         id: companyA2.id, name: 'Cross Updated A2', status: 'INACTIVE',
